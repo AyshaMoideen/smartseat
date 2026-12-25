@@ -1,10 +1,9 @@
-const { PDFParse } = require("pdf-parse");
-
 const extractPdfText = async (fileBuffer) => {
     if (!Buffer.isBuffer(fileBuffer)) {
         throw new Error("Invalid PDF file buffer.");
     }
 
+    const { PDFParse } = require("pdf-parse");
     let parser;
 
     try {
