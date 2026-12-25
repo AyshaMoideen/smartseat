@@ -63,7 +63,7 @@ Generate Seating
 
 <div class="row mt-4">
 
-<div class="col-md-6">
+<div class="col-md-12">
 
 <label class="form-label">
 
@@ -81,29 +81,111 @@ class="form-select">
 
 </div>
 
-<div class="col-md-6">
+</div>
 
-<label class="form-label">
+<!-- ======================================
+     ROOM-WISE COHORT CONFIGURATION
+======================================= -->
 
-Additional Entries
+<div class="cohort-configuration mt-4" id="cohortConfiguration">
 
-</label>
+    <div class="configuration-header">
 
-<div class="status-box">
+        <h4>
+            <i class="bi bi-building-gear"></i>
+            Room-wise Cohort Configuration
+        </h4>
 
-<i class="bi bi-check-circle-fill text-success"></i>
+        <p>
+            Select which student cohorts are eligible for each examination room.
+        </p>
 
-<span id="rollStatus">
+    </div>
 
-No Additional Entries
+    <div id="roomCohortContainer">
 
-</span>
+        <div class="alert alert-info">
+
+            <i class="bi bi-info-circle-fill"></i>
+
+            Select an examination to configure room-wise student cohorts.
+
+        </div>
+
+    </div>
 
 </div>
 
-</div>
+<!-- ==========================================
+     SUGGESTED ALLOCATION
+========================================== -->
 
-</div>
+<section id="suggestedAllocationSection" class="suggested-allocation-section">
+
+    <div class="suggested-allocation-header">
+        <div>
+            <h2>✨ Suggested Allocation</h2>
+
+            <p>
+                Let SmartSeat calculate the complete examination
+                seating plan automatically across all available rooms.
+            </p>
+        </div>
+    </div>
+
+    <div class="suggested-allocation-actions">
+        <button
+            type="button"
+            id="generateSuggestedBtn"
+            class="btn btn-primary"
+        >
+            ✨ Generate Suggested Allocation
+        </button>
+    </div>
+
+    <!-- Calculation status -->
+    <div
+        id="suggestedAllocationStatus"
+        class="suggested-allocation-status"
+        style="display: none;"
+    ></div>
+
+    <!-- Overall summary -->
+    <div
+        id="suggestedAllocationSummary"
+        style="display: none;"
+    ></div>
+
+    <!-- Room-wise suggested plans -->
+    <div
+        id="suggestedAllocationRooms"
+        style="display: none;"
+    ></div>
+
+    <!-- Unallocated students -->
+    <div
+        id="suggestedAllocationUnallocated"
+        style="display: none;"
+    ></div>
+
+    <!-- Confirmation -->
+    <div
+        id="confirmSuggestedAllocationContainer"
+        style="display: none;"
+    >
+        <button
+            type="button"
+            id="confirmSuggestedAllocationBtn"
+            class="btn btn-success"
+            disabled
+        >
+            Confirm Complete Allocation
+        </button>
+    </div>
+
+</section>
+
+<!-- END SUGGESTED ALLOCATION -->
 
 <div class="stats-grid mt-5">
 

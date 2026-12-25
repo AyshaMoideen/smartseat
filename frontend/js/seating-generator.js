@@ -32,11 +32,47 @@ let students = [];
 let rooms = [];
 let seating = [];
 
+// ==========================================
+// ROOM-BY-ROOM ALLOCATION STATE
+// ==========================================
+
+let roomAllocationState = {
+    confirmedByRoom: {},
+    pendingByRoom: {}
+};
+
+// Temporary allocation plan
+let cachedAllocationPlan = null;
+
+// ==========================================
+// SUGGESTED ALLOCATION STATE
+// ==========================================
+
+let suggestedAllocationPlan = null;
+
+let suggestedAllocationConfirmed = false;
+
 let selectedExamId = "";
 let selectedExam = null;
 let examSelect = null;
 
+// Room-wise cohort selections
+let roomCohortSelections = {};
 
+// Confirmed student → room mapping used by final generation.
+let confirmedRoomByRegister = new Map();
+
+// ==========================================
+// INCREMENTAL ROOM PLANNING CONTEXT
+// ==========================================
+
+let activeRoomPlanning = {
+    currentRoomIndex: 0,
+    roomOrder: [],
+    confirmedRooms: [],
+    pendingPlan: null,
+    allocatedRegisters: new Set()
+};
 /* ==========================================
    AUTH
 ========================================== */
@@ -92,9 +128,21 @@ function showAlert(
 
     }
 
-    alert(
-        `${title}\n\n${text}`
-    );
+    if (icon === "question") {
+
+    return {
+        isConfirmed: window.confirm(
+            `${title}\n\n${text}`
+        )
+    };
+
+}
+
+alert(`${title}\n\n${text}`);
+
+return {
+    isConfirmed: true
+};
 
 }
 
@@ -347,7 +395,1706 @@ async function loadRooms() {
 
 }
 
+/* ==========================================
+   GET ACTUAL COHORT STUDENT COUNT
+========================================== */
 
+function getCohortStudentCount(cohort) {
+
+    let targetKey = "";
+
+    // Support both complete cohort objects and key-only objects.
+    if (cohort?.key) {
+
+        const parts = String(cohort.key).split("|");
+
+        if (parts.length !== 4) return 0;
+
+        targetKey = [
+            parts[0].trim(),
+            Number(parts[1]),
+            normalizeDepartment(parts[2]),
+            parts[3].trim().toUpperCase()
+        ].join("|");
+
+    } else {
+
+        targetKey = [
+            String(cohort?.batchId || "").trim(),
+            Number(cohort?.semester),
+            normalizeDepartment(cohort?.department),
+            String(cohort?.paperCode || "").trim().toUpperCase()
+        ].join("|");
+
+    }
+
+    return students.filter(student => {
+
+        const studentKey = getStudentCohortKey(student);
+
+        if (!studentKey) return false;
+
+        const parts = studentKey.split("|");
+
+        if (parts.length !== 4) return false;
+
+        const normalizedStudentKey = [
+            parts[0].trim(),
+            Number(parts[1]),
+            normalizeDepartment(parts[2]),
+            parts[3].trim().toUpperCase()
+        ].join("|");
+
+        return normalizedStudentKey === targetKey;
+
+    }).length;
+
+}
+
+// ==========================================
+// GET ALL CONFIRMED ROOM ALLOCATIONS
+// ==========================================
+
+function getAllConfirmedRoomAllocations() {
+
+    return Object.values(
+        roomAllocationState.confirmedByRoom
+    ).flat();
+
+}
+
+
+// ==========================================
+// GET ALLOCATED REGISTER NUMBERS
+// ==========================================
+
+function getAllocatedRegisterNumbers() {
+
+    return new Set(
+        getAllConfirmedRoomAllocations().map(item =>
+            String(item.registerNumber || "")
+                .trim()
+                .toUpperCase()
+        )
+    );
+
+}
+
+
+// ==========================================
+// GET REMAINING STUDENTS IN A COHORT
+// ==========================================
+
+function getRemainingStudentsForCohort(cohortKey) {
+
+    const allocatedRegisters =
+        getAllocatedRegisterNumbers();
+
+    return students.filter(student => {
+
+        const studentKey =
+            getStudentCohortKey(student);
+
+        if (!studentKey) return false;
+
+        const normalizeKey = key => {
+
+            const parts = String(key).split("|");
+
+            if (parts.length !== 4) return "";
+
+            return [
+                parts[0].trim(),
+                Number(parts[1]),
+                normalizeDepartment(parts[2]),
+                parts[3].trim().toUpperCase()
+            ].join("|");
+
+        };
+
+        if (
+            normalizeKey(studentKey) !==
+            normalizeKey(cohortKey)
+        ) {
+            return false;
+        }
+
+        const registerNumber =
+            getRegisterNumber(student);
+
+        return !allocatedRegisters.has(
+            registerNumber
+        );
+
+    });
+
+}
+
+
+// ==========================================
+// GET COHORT ALLOCATION STATISTICS
+// ==========================================
+
+function getCohortAllocationStats(cohort) {
+
+    const total =
+        getCohortStudentCount(cohort);
+
+    const remaining =
+        getRemainingStudentsForCohort(
+            cohort.key
+        ).length;
+
+    const allocated =
+        total - remaining;
+
+    return {
+        total,
+        allocated,
+        remaining,
+        completed: total > 0 && remaining === 0
+    };
+
+}
+
+// ==========================================
+// REFRESH COHORT ALLOCATION COUNTS
+// ==========================================
+
+function refreshCohortAllocationDisplays() {
+
+    document
+        .querySelectorAll(".room-cohort-checkbox")
+        .forEach(checkbox => {
+
+            const cohortKey =
+                checkbox.dataset.cohortKey;
+
+            const stats =
+                getCohortAllocationStats({
+                    key: cohortKey
+                });
+
+            const label =
+                checkbox.closest(".cohort-checkbox-item");
+
+            if (!label) return;
+
+            const allocatedElement =
+                label.querySelector(
+                    ".cohort-allocated-count"
+                );
+
+            const remainingElement =
+                label.querySelector(
+                    ".cohort-remaining-count"
+                );
+
+            const statusElement =
+                label.querySelector(
+                    ".cohort-completion-status"
+                );
+
+            if (allocatedElement) {
+                allocatedElement.textContent =
+                    `✅ Allocated: ${stats.allocated}`;
+            }
+
+            if (remainingElement) {
+                remainingElement.textContent =
+                    `⏳ Remaining: ${stats.remaining}`;
+            }
+
+            if (statusElement) {
+                statusElement.textContent =
+                    stats.completed
+                        ? "✅ COMPLETED"
+                        : "⏳ Pending";
+            }
+
+            // A completed cohort cannot be selected again.
+            checkbox.disabled =
+                stats.completed &&
+                !checkbox.checked;
+
+        });
+
+}
+
+// ==========================================
+// GET ROOM ALLOCATION SUMMARY
+// ==========================================
+
+function getConfirmedRoomAllocationSummary(roomId) {
+
+    const roomAllocations =
+        roomAllocationState.confirmedByRoom[
+            String(roomId)
+        ] || [];
+
+    const cohortCounts = new Map();
+
+    roomAllocations.forEach(item => {
+
+        const student = students.find(student =>
+            String(getRegisterNumber(student))
+                .trim()
+                .toUpperCase() ===
+            String(item.registerNumber)
+                .trim()
+                .toUpperCase()
+        );
+
+        if (!student) return;
+
+        const cohortKey =
+            getStudentCohortKey(student);
+
+        if (!cohortKey) return;
+
+        cohortCounts.set(
+            cohortKey,
+            (cohortCounts.get(cohortKey) || 0) + 1
+        );
+
+    });
+
+    return cohortCounts;
+
+}
+/* ==========================================
+   COUNT ROOMS SELECTING A COHORT
+========================================== */
+
+function getCohortSelectedRoomCount(cohortKey) {
+
+    return Object.values(roomCohortSelections)
+        .filter(selections =>
+            Array.isArray(selections) &&
+            selections.includes(cohortKey)
+        ).length;
+
+}
+
+/* ==========================================
+   ROOM-WISE COHORT CONFIGURATION
+========================================== */
+
+function renderRoomCohortConfiguration() {
+
+    const container =
+        document.getElementById("roomCohortContainer");
+
+    if (!container) return;
+
+    if (!rooms || rooms.length === 0) {
+
+        container.innerHTML = `
+            <div class="alert alert-warning">
+                No examination rooms available.
+            </div>
+        `;
+
+        return;
+    }
+
+    // NO EXAM SELECTED
+    if (!selectedExam) {
+
+        container.innerHTML = rooms.map(room => {
+
+            const roomId = room._id || room.id;
+
+            const roomName =
+                room.roomNumber ||
+                room.roomName ||
+                room.name ||
+                `Room ${roomId}`;
+
+            return `
+                <div class="room-cohort-card"
+                     data-room-id="${roomId}">
+
+                    <div class="room-cohort-header">
+                        <h5>
+                            <i class="bi bi-door-open"></i>
+                            ${roomName}
+                        </h5>
+                    </div>
+
+                    <div class="room-capacity">
+                        Physical Capacity:
+                        ${getRoomCapacity(room)} Students
+                    </div>
+
+                    <div class="room-cohort-empty">
+                        Select an examination to load available cohorts.
+                    </div>
+
+                </div>
+            `;
+
+        }).join("");
+
+        return;
+    }
+
+    // EXAM SUBJECTS
+    const examSubjects =
+        Array.isArray(selectedExam.subjects)
+            ? selectedExam.subjects
+            : [];
+
+    const supplementaryParticipants =
+        Array.isArray(selectedExam.supplementaryParticipants)
+            ? selectedExam.supplementaryParticipants
+            : [];
+
+    // EXTRACT COHORTS
+    const cohorts = [];
+
+    // REGULAR COHORTS
+    examSubjects.forEach((subject, index) => {
+
+        const batch = subject.batch || {};
+
+        const batchId =
+            batch._id ||
+            batch.id ||
+            subject.batchId ||
+            "";
+
+        const department =
+            subject.department ||
+            subject.departmentName ||
+            subject.program ||
+            subject.course ||
+            subject.subjectDepartment ||
+            "Unknown Department";
+
+        const semester =
+            Number(
+                subject.semester ||
+                selectedExam.semester ||
+                0
+            );
+
+        const paperCode =
+            subject.paperCode ||
+            subject.subjectCode ||
+            subject.code ||
+            subject.courseCode ||
+            "N/A";
+
+        const batchName =
+            batch.batchName ||
+            subject.batchName ||
+            "";
+
+        const cohortKey = [
+            String(batchId),
+            String(semester),
+            String(department).trim(),
+            String(paperCode).trim()
+        ].join("|");
+
+        cohorts.push({
+            key: cohortKey,
+            batchId,
+            batchName,
+            department,
+            semester,
+            paperCode,
+            cohortType: "Regular",
+            subject,
+            index
+        });
+
+    });
+
+    // SUPPLEMENTARY COHORTS
+    supplementaryParticipants.forEach((participant, index) => {
+
+        const department =
+            participant.department || "Unknown Department";
+
+        const semester =
+    normalizeSemester(participant.semester);
+
+        const paperCode =
+            participant.paperCode || "N/A";
+
+        const admissionBatch =
+            participant.admissionBatch || "Unknown Batch";
+
+        const batchId = `SUPP-${admissionBatch}`;
+
+        const cohortKey = [
+            String(batchId),
+            String(semester),
+            String(department).trim(),
+            String(paperCode).trim()
+        ].join("|");
+
+        cohorts.push({
+            key: cohortKey,
+            batchId,
+            batchName: admissionBatch,
+            department,
+            semester,
+            paperCode,
+            cohortType: "Supplementary",
+            subject: participant,
+            index
+        });
+
+    });
+
+// REMOVE DUPLICATES AND INVALID / EMPTY COHORTS
+const uniqueCohorts = [
+    ...new Map(
+        cohorts.map(cohort => [
+            cohort.key,
+            cohort
+        ])
+    ).values()
+].filter(cohort => {
+
+    const semester = Number(cohort.semester);
+
+    const batchId = String(cohort.batchId || "").trim();
+    const department = String(cohort.department || "").trim();
+    const paperCode = String(cohort.paperCode || "").trim();
+
+    // Reject incomplete or invalid cohort information.
+    if (
+        !Number.isFinite(semester) ||
+        semester <= 0 ||
+        !batchId ||
+        batchId === "undefined" ||
+        batchId === "null" ||
+        !department ||
+        department === "Unknown Department" ||
+        !paperCode ||
+        paperCode === "N/A"
+    ) {
+        return false;
+    }
+
+    // Only display cohorts that have actual eligible students.
+    return getCohortStudentCount(cohort) > 0;
+
+});
+
+    if (!uniqueCohorts.length) {
+
+        container.innerHTML = `
+            <div class="alert alert-warning">
+                This examination has no available cohorts.
+            </div>
+        `;
+
+        return;
+    }
+
+    // RENDER ROOM CARDS
+    container.innerHTML = rooms.map(room => {
+
+        const roomId = room._id || room.id;
+
+        const roomName =
+            room.roomNumber ||
+            room.roomName ||
+            room.name ||
+            `Room ${roomId}`;
+
+        if (!roomCohortSelections[roomId]) {
+            roomCohortSelections[roomId] = [];
+        }
+
+        const selectedCohorts =
+            roomCohortSelections[roomId];
+
+        // COHORT CHECKBOXES
+        const cohortHTML = uniqueCohorts.map(cohort => {
+
+            const checked =
+                selectedCohorts.includes(cohort.key);
+
+            const allocationStats =
+    getCohortAllocationStats(cohort);
+
+const studentCount =
+    allocationStats.total;
+
+            const selectedRoomCount =
+                getCohortSelectedRoomCount(cohort.key);
+
+            return `
+                <label class="cohort-checkbox-item">
+
+                    <input
+                        type="checkbox"
+                        class="room-cohort-checkbox"
+                        data-room-id="${roomId}"
+                        data-cohort-key="${cohort.key}"
+                        ${checked ? "checked" : ""}
+                    >
+
+                    <div class="cohort-checkbox-content">
+
+                        <strong>${cohort.department}</strong>
+
+                        <span>
+                            Semester ${cohort.semester}
+                        </span>
+
+                        <span>
+                            Paper: ${cohort.paperCode}
+                        </span>
+
+                        ${
+                            cohort.batchName
+                                ? `<span>Batch: ${cohort.batchName}</span>`
+                                : ""
+                        }
+
+                        <span class="cohort-student-count">
+    👥 Total: ${allocationStats.total}
+</span>
+
+<span class="cohort-allocated-count" style="color:#198754;">
+    ✅ Allocated: ${allocationStats.allocated}
+</span>
+
+<span class="cohort-remaining-count" style="color:#dc3545;">
+    ⏳ Remaining: ${allocationStats.remaining}
+</span>
+
+<span class="cohort-completion-status">
+    ${
+        allocationStats.completed
+            ? "✅ COMPLETED"
+            : "⏳ Pending"
+    }
+</span>
+
+${
+    allocationStats.completed
+        ? `<strong style="color:#198754;">
+               COMPLETED
+           </strong>`
+        : ""
+}
+                        <span
+                            class="cohort-room-coverage"
+                            data-cohort-key="${cohort.key}"
+                        >
+                            🏫 Selected in ${selectedRoomCount} room(s)
+                        </span>
+
+                    </div>
+
+                </label>
+            `;
+
+        }).join("");
+
+        const eligibleStudentCount =
+            uniqueCohorts
+                .filter(cohort =>
+                    selectedCohorts.includes(cohort.key)
+                )
+                .reduce(
+    (total, cohort) =>
+        total + getRemainingStudentsForCohort(
+            cohort.key
+        ).length,
+    0
+);
+
+        // ROOM CARD
+        return `
+            <div class="room-cohort-card"
+                 data-room-id="${roomId}">
+
+                <div class="room-cohort-header">
+                    <h5>
+                        <i class="bi bi-door-open"></i>
+                        ${roomName}
+                    </h5>
+                </div>
+
+                <div class="room-capacity">
+                    Physical Capacity:
+                    ${getRoomCapacity(room)} Students
+                </div>
+
+                <div class="room-allocation-preview">
+
+                    <span>
+                        Eligible Cohorts:
+                        ${selectedCohorts.length}
+                    </span>
+
+                    <span>
+                        Eligible Student Strength:
+                        ${eligibleStudentCount}
+                    </span>
+
+                </div>
+
+                <div class="room-generated-allocation">
+
+    <div class="allocation-preview-title">
+        <strong>Generated Allocation</strong>
+    </div>
+
+    <div class="allocation-preview-content">
+        <span class="text-muted">
+            Seating not generated yet.
+        </span>
+    </div>
+
+</div>
+
+                <div class="cohort-list">
+    ${cohortHTML}
+</div>
+
+<div class="room-planning-actions mt-3">
+
+    <button
+        type="button"
+        class="btn btn-primary btn-sm calculate-room-btn"
+        data-room-id="${roomId}"
+        ${roomAllocationState.confirmedByRoom[String(roomId)] ? "disabled" : ""}
+    >
+        <i class="bi bi-calculator"></i>
+        Calculate This Room
+    </button>
+
+</div>
+
+            </div>
+        `;
+
+        }).join("");
+
+
+    // ==========================================
+// ROOM-BY-ROOM CALCULATE AND CONFIRM EVENTS
+// ==========================================
+
+container.onclick = async function(event) {
+    // --------------------------------------
+    // UNDO ONE CONFIRMED ROOM
+    // --------------------------------------
+
+    const undoButton = event.target.closest(".undo-room-btn");
+
+    if (undoButton) {
+
+        const roomId = String(undoButton.dataset.roomId);
+
+        const confirmedAllocations =
+            roomAllocationState.confirmedByRoom[roomId];
+
+        if (!confirmedAllocations) {
+            return;
+        }
+
+        const room = rooms.find(room =>
+            String(room._id || room.id) === roomId
+        );
+
+        const roomName =
+            room?.roomNumber || "this room";
+
+        const confirmation = await showAlert(
+            "Undo Room Confirmation?",
+            `Undo the allocation of ${confirmedAllocations.length} students in ${roomName}? These students will become available for allocation again.`,
+            "question"
+        );
+
+        if (!confirmation.isConfirmed) {
+            return;
+        }
+
+        // Release this room's confirmed students.
+        delete roomAllocationState.confirmedByRoom[roomId];
+
+        // Remove any pending calculation for this room.
+        delete roomAllocationState.pendingByRoom[roomId];
+
+        // Update the planning state.
+        activeRoomPlanning.confirmedRooms =
+            activeRoomPlanning.confirmedRooms.filter(
+                id => String(id) !== roomId
+            );
+
+        activeRoomPlanning.allocatedRegisters =
+            getAllocatedRegisterNumbers();
+
+        activeRoomPlanning.pendingPlan = null;
+
+        // Keep the existing cohort selections.
+        // Re-render the room cards with this room unlocked.
+        renderRoomCohortConfiguration();
+
+        // Update allocation counts everywhere.
+        refreshCohortAllocationDisplays();
+
+        console.log(
+            "Room confirmation undone:",
+            roomId,
+            confirmedAllocations.length
+        );
+
+        await showAlert(
+            "Room Allocation Reverted",
+            `${roomName} has been unlocked. Its students are available for allocation again.`,
+            "success"
+        );
+
+        return;
+    }
+    // --------------------------------------
+    // CALCULATE ONE ROOM
+    // --------------------------------------
+
+    const calculateButton =
+        event.target.closest(".calculate-room-btn");
+
+    if (calculateButton) {
+
+        const roomId = String(
+            calculateButton.dataset.roomId
+        );
+
+        if (roomAllocationState.confirmedByRoom[roomId]) {
+
+            await showAlert(
+                "Room Already Confirmed",
+                "This room has already been confirmed.",
+                "warning"
+            );
+
+            return;
+        }
+
+        const selectedKeys =
+            roomCohortSelections[roomId] || [];
+
+        if (!selectedKeys.length) {
+
+            await showAlert(
+                "Select Cohorts",
+                "Please select at least one cohort for this room.",
+                "warning"
+            );
+
+            return;
+        }
+
+        calculateButton.disabled = true;
+
+        calculateButton.innerHTML = `
+            <span class="spinner-border spinner-border-sm"></span>
+            Calculating...
+        `;
+
+        try {
+
+            const plan =
+                buildRoomSpecificBenchPlan(roomId);
+
+            if (!plan.success) {
+
+                await showAlert(
+                    "Unable to Allocate This Room",
+                    plan.reason,
+                    "warning"
+                );
+
+                console.warn(
+                    "Room allocation planning failed:",
+                    plan
+                );
+
+                return;
+            }
+
+            roomAllocationState.pendingByRoom[roomId] = plan;
+
+            activeRoomPlanning.pendingPlan = plan;
+
+            renderRoomSpecificPlanPreview(
+                roomId,
+                plan
+            );
+
+            console.log(
+                "Room-specific allocation preview:",
+                plan
+            );
+
+        } finally {
+
+            calculateButton.disabled = Boolean(
+                roomAllocationState.confirmedByRoom[roomId]
+            );
+
+            calculateButton.innerHTML = `
+                <i class="bi bi-calculator"></i>
+                Calculate This Room
+            `;
+
+        }
+
+        return;
+    }
+
+
+    // --------------------------------------
+    // CONFIRM ONE ROOM
+    // --------------------------------------
+
+    const confirmButton =
+        event.target.closest(".confirm-room-btn");
+
+    if (confirmButton) {
+
+        const roomId = String(
+            confirmButton.dataset.roomId
+        );
+
+        const pendingPlan =
+            roomAllocationState.pendingByRoom[roomId];
+
+        if (!pendingPlan) {
+
+            await showAlert(
+                "No Pending Allocation",
+                "Calculate this room before confirming it.",
+                "warning"
+            );
+
+            return;
+        }
+
+        const alreadyAllocated =
+            getAllocatedRegisterNumbers();
+
+        const hasDuplicate = pendingPlan.allocations.some(item =>
+            alreadyAllocated.has(
+                String(item.registerNumber).trim().toUpperCase()
+            )
+        );
+
+        if (hasDuplicate) {
+
+            await showAlert(
+                "Duplicate Student Detected",
+                "At least one student is already allocated to another confirmed room. This room cannot be confirmed.",
+                "error"
+            );
+
+            return;
+        }
+
+        const confirmation = await showAlert(
+            "Confirm Room Allocation?",
+            `Confirm ${pendingPlan.studentCount} students for Room ${pendingPlan.roomNumber}?`,
+            "question"
+        );
+
+        if (!confirmation.isConfirmed) {
+            return;
+        }
+
+        // Save the confirmed allocations.
+        roomAllocationState.confirmedByRoom[roomId] =
+            pendingPlan.allocations;
+
+        delete roomAllocationState.pendingByRoom[roomId];
+
+        activeRoomPlanning.confirmedRooms.push(roomId);
+
+        activeRoomPlanning.allocatedRegisters =
+            getAllocatedRegisterNumbers();
+
+        activeRoomPlanning.pendingPlan = null;
+
+        // Lock this room's cohort selections.
+        const roomCard = confirmButton.closest(
+            ".room-cohort-card"
+        );
+
+        if (roomCard) {
+
+            roomCard
+                .querySelectorAll(".room-cohort-checkbox")
+                .forEach(checkbox => {
+                    checkbox.disabled = true;
+                });
+
+                        // Add Undo Room button.
+        const roomActions = roomCard?.querySelector(
+            ".room-planning-actions"
+        );
+
+        if (roomActions) {
+
+            roomActions.querySelector(".undo-room-btn")?.remove();
+
+            const undoButton = document.createElement("button");
+
+            undoButton.type = "button";
+            undoButton.className = "btn btn-outline-danger btn-sm undo-room-btn";
+            undoButton.dataset.roomId = roomId;
+
+            undoButton.innerHTML = `
+                <i class="bi bi-arrow-counterclockwise"></i>
+                Undo Room
+            `;
+
+            roomActions.appendChild(undoButton);
+        }
+
+            const calculateButton =
+                roomCard.querySelector(".calculate-room-btn");
+
+            if (calculateButton) {
+                calculateButton.disabled = true;
+            }
+
+        }
+
+        // Refresh counts across every room.
+        refreshCohortAllocationDisplays();
+
+        // Show confirmation status.
+        renderRoomSpecificPlanPreview(
+            roomId,
+            {
+                ...pendingPlan,
+                confirmed: true
+            }
+        );
+
+        const content = roomCard?.querySelector(
+            ".allocation-preview-content"
+        );
+
+        if (content) {
+
+            content.insertAdjacentHTML(
+                "afterbegin",
+                `
+                    <div class="alert alert-success py-2">
+                        <strong>
+                            <i class="bi bi-check-circle-fill"></i>
+                            Room Confirmed
+                        </strong>
+                        <br>
+                        ${pendingPlan.studentCount} students successfully confirmed.
+                    </div>
+                `
+            );
+
+            content.querySelector(
+                ".confirm-room-btn"
+            )?.remove();
+
+        }
+
+        console.log(
+            "Confirmed room allocation:",
+            roomId,
+            roomAllocationState.confirmedByRoom[roomId]
+        );
+
+        await showAlert(
+            "Room Confirmed!",
+            `Room ${pendingPlan.roomNumber} has been confirmed successfully.`,
+            "success"
+        );
+
+    }
+
+};
+
+    // CHECKBOX EVENTS
+    container
+        .querySelectorAll(".room-cohort-checkbox")
+        .forEach(checkbox => {
+
+            checkbox.addEventListener("change", function() {
+
+                const roomId =
+                    this.dataset.roomId;
+
+                const cohortKey =
+                    this.dataset.cohortKey;
+
+                if (!roomCohortSelections[roomId]) {
+                    roomCohortSelections[roomId] = [];
+                }
+
+                const selections =
+                    roomCohortSelections[roomId];
+
+                // Previous allocation is no longer valid.
+                cachedAllocationPlan = null;
+
+                // Discard this room's outdated pending allocation.
+delete roomAllocationState.pendingByRoom[roomId];
+
+activeRoomPlanning.pendingPlan = null;
+
+                // Clear old allocation preview.
+                updateRoomAllocationPreview([]);
+
+                if (this.checked) {
+
+                    if (!selections.includes(cohortKey)) {
+                        selections.push(cohortKey);
+                    }
+
+                } else {
+
+                    roomCohortSelections[roomId] =
+                        selections.filter(
+                            key => key !== cohortKey
+                        );
+
+                }
+
+                // ==========================================
+// UPDATE ELIGIBLE COHORTS AND STUDENT COUNT
+// ==========================================
+
+const roomCard =
+    this.closest(".room-cohort-card");
+
+const selectedKeys =
+    roomCohortSelections[roomId] || [];
+
+const eligibleCohortCount =
+    selectedKeys.length;
+
+const eligibleStudentCount =
+    selectedKeys.reduce((total, key) => {
+
+        const cohort =
+            uniqueCohorts.find(
+                item => item.key === key
+            );
+
+        return total + (
+    cohort
+        ? getRemainingStudentsForCohort(
+            cohort.key
+        ).length
+        : 0
+);
+
+    }, 0);
+
+const allocationPreview =
+    roomCard?.querySelector(
+        ".room-allocation-preview"
+    );
+
+if (allocationPreview) {
+
+    allocationPreview.innerHTML = `
+
+        <span>
+            Eligible Cohorts:
+            ${eligibleCohortCount}
+        </span>
+
+        <span>
+            Eligible Student Strength:
+            ${eligibleStudentCount}
+        </span>
+
+    `;
+
+}
+
+                // UPDATE ROOM COVERAGE COUNTS
+                document
+                    .querySelectorAll(".cohort-room-coverage")
+                    .forEach(element => {
+
+                        const key =
+                            element.dataset.cohortKey;
+
+                        element.textContent =
+                            `🏫 Selected in ${getCohortSelectedRoomCount(key)} room(s)`;
+
+                    });
+
+                console.log(
+                    "Room cohort selections:",
+                    roomCohortSelections
+                );
+
+            });
+
+        });
+
+}
+
+/* ==========================================
+   FORMAT CONTINUOUS REGISTER RANGES
+========================================== */
+
+function formatRegisterRanges(registerNumbers) {
+
+    const numbers = [...new Set(
+        registerNumbers.map(reg =>
+            String(reg).trim().toUpperCase()
+        )
+    )].sort((a, b) => {
+
+        const matchA = a.match(/^(.*?)(\d+)$/);
+        const matchB = b.match(/^(.*?)(\d+)$/);
+
+        if (matchA && matchB) {
+
+            if (matchA[1] !== matchB[1]) {
+                return matchA[1].localeCompare(matchB[1]);
+            }
+
+            return Number(matchA[2]) - Number(matchB[2]);
+        }
+
+        return a.localeCompare(b, undefined, {
+            numeric: true
+        });
+
+    });
+
+    if (!numbers.length) return "—";
+
+    const ranges = [];
+
+    let start = numbers[0];
+    let previous = numbers[0];
+
+    function getParts(reg) {
+        const match = reg.match(/^(.*?)(\d+)$/);
+
+        return match
+            ? {
+                prefix: match[1],
+                number: Number(match[2]),
+                width: match[2].length
+            }
+            : null;
+    }
+
+    function addRange(first, last) {
+
+        if (first === last) {
+            ranges.push(first);
+        } else {
+            ranges.push(`${first} – ${last}`);
+        }
+
+    }
+
+    for (let i = 1; i < numbers.length; i++) {
+
+        const current = numbers[i];
+
+        const previousParts = getParts(previous);
+        const currentParts = getParts(current);
+
+        const consecutive =
+            previousParts &&
+            currentParts &&
+            previousParts.prefix === currentParts.prefix &&
+            currentParts.number === previousParts.number + 1;
+
+        if (consecutive) {
+
+            previous = current;
+
+        } else {
+
+            addRange(start, previous);
+
+            start = current;
+            previous = current;
+
+        }
+
+    }
+
+    addRange(start, previous);
+
+    return ranges.join(", ");
+
+}
+
+// ==========================================
+// RENDER ONE ROOM'S PROPOSED ALLOCATION
+// ==========================================
+
+function renderRoomSpecificPlanPreview(roomId, plan) {
+
+    const card = document.querySelector(
+        `.room-cohort-card[data-room-id="${roomId}"]`
+    );
+
+    if (!card) return;
+
+    const content = card.querySelector(
+        ".allocation-preview-content"
+    );
+
+    const summary = card.querySelector(
+        ".room-allocation-preview"
+    );
+
+    if (!content) return;
+
+    const room = rooms.find(item =>
+        String(item._id || item.id) === String(roomId)
+    );
+
+    const capacity = room ? getRoomCapacity(room) : 0;
+
+    const allocated = plan.allocations.length;
+
+    const remainingSeats = Math.max(0, capacity - allocated);
+
+    // =====================================
+    // GROUP ACTUAL ALLOCATIONS BY COHORT
+    // =====================================
+
+    const cohortGroups = new Map();
+
+    plan.allocations.forEach(item => {
+
+        const registerNumber =
+            String(item.registerNumber || "")
+                .trim()
+                .toUpperCase();
+
+        const student = students.find(student =>
+            getRegisterNumber(student) === registerNumber
+        );
+
+        if (!student) return;
+
+        const cohortKey = getStudentCohortKey(student);
+
+        if (!cohortGroups.has(cohortKey)) {
+            cohortGroups.set(cohortKey, []);
+        }
+
+        cohortGroups.get(cohortKey).push(item);
+
+    });
+
+    // =====================================
+    // COHORT-WISE SUMMARY
+    // =====================================
+
+    let cohortHTML = "";
+
+    cohortGroups.forEach((items, cohortKey) => {
+
+        const parts = String(cohortKey).split("|");
+
+        const department = parts[2] || "Unknown";
+
+        const paperCode = parts[3] || "";
+
+        const registers = items.map(item =>
+            item.registerNumber
+        );
+
+        const ranges = formatRegisterRanges(registers);
+
+        cohortHTML += `
+            <tr>
+                <td>
+                    <strong>${escapeHtml(department)}</strong>
+                    <br>
+                    <small>${escapeHtml(paperCode)}</small>
+                </td>
+
+                <td>
+                    ${items.length}
+                </td>
+
+                <td>
+                    ${escapeHtml(ranges)}
+                </td>
+            </tr>
+        `;
+
+    });
+
+    // =====================================
+    // INDIVIDUAL BENCH DETAILS
+    // =====================================
+
+    let benchHTML = "";
+
+    plan.plannedBenches.forEach((bench, index) => {
+
+        const studentsHTML = bench.students.map((student, i) => {
+
+            const seat = bench.seats[i];
+
+            return `
+                <div class="small border-bottom py-1">
+
+                    <strong>
+                        ${escapeHtml(getRegisterNumber(student))}
+                    </strong>
+
+                    — ${escapeHtml(student.name || "Unknown")}
+
+                    <span class="text-muted">
+                        | ${seat.column}-${seat.bench}-${seat.seat}
+                    </span>
+
+                </div>
+            `;
+
+        }).join("");
+
+        benchHTML += `
+            <div class="border rounded p-2 mb-2">
+
+                <strong>
+                    Bench ${index + 1}
+                    (${bench.benchKey})
+                </strong>
+
+                ${studentsHTML}
+
+            </div>
+        `;
+
+    });
+
+    // =====================================
+    // DISPLAY COMPLETE PREVIEW
+    // =====================================
+
+    content.innerHTML = `
+
+        <div class="alert alert-success py-2">
+
+            <strong>
+                Allocation calculated successfully!
+            </strong>
+
+            <br>
+
+            Review the cohort-wise allocation before confirming.
+
+        </div>
+
+        <h6>ROOM ${escapeHtml(String(plan.roomNumber))} — SUMMARY</h6>
+
+        <div class="row g-2 mb-3">
+
+            <div class="col-4">
+                <div class="border rounded p-2 text-center">
+                    <strong>${capacity}</strong>
+                    <br>
+                    <small>Capacity</small>
+                </div>
+            </div>
+
+            <div class="col-4">
+                <div class="border rounded p-2 text-center">
+                    <strong class="text-success">${allocated}</strong>
+                    <br>
+                    <small>Allocated</small>
+                </div>
+            </div>
+
+            <div class="col-4">
+                <div class="border rounded p-2 text-center">
+                    <strong>${remainingSeats}</strong>
+                    <br>
+                    <small>Empty Seats</small>
+                </div>
+            </div>
+
+        </div>
+
+        <h6>COHORT-WISE ALLOCATION</h6>
+
+        <div class="table-responsive">
+
+            <table class="table table-bordered table-sm">
+
+                <thead>
+                    <tr>
+                        <th>Cohort</th>
+                        <th>Allocated</th>
+                        <th>Register Numbers</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    ${cohortHTML}
+                </tbody>
+
+            </table>
+
+        </div>
+
+        <div class="alert alert-warning py-2">
+
+            <strong>Selected students not allocated in this room:</strong>
+
+            ${plan.unallocatedCount || 0}
+
+            <br>
+
+            These students remain available for subsequent rooms.
+
+        </div>
+
+        <h6>BENCH-WISE STUDENT DETAILS</h6>
+
+        ${benchHTML}
+
+        ${
+            plan.confirmed
+                ? `
+                    <div class="alert alert-success">
+                        <strong>Room allocation confirmed.</strong>
+                    </div>
+                `
+                : `
+                    <button
+                        type="button"
+                        class="btn btn-success btn-sm confirm-room-btn mt-2"
+                        data-room-id="${roomId}"
+                    >
+                        <i class="bi bi-check-circle"></i>
+                        Confirm This Room
+                    </button>
+                `
+        }
+
+    `;
+
+    if (summary) {
+
+        summary.innerHTML = `
+
+            <span>Physical Capacity: ${capacity}</span>
+
+            <span>Allocated: ${allocated}</span>
+
+            <span>Empty Seats: ${remainingSeats}</span>
+
+        `;
+
+    }
+
+}
+
+/* ==========================================
+   RENDER ACTUAL ROOM-WISE ALLOCATION
+========================================== */
+
+function updateRoomAllocationPreview(sourceSeating = seating) {
+
+    const studentMap = new Map();
+
+    students.forEach(student => {
+
+        const registerNumber =
+            getRegisterNumber(student);
+
+        if (registerNumber) {
+            studentMap.set(registerNumber, student);
+        }
+
+    });
+
+    document
+        .querySelectorAll(".room-cohort-card")
+        .forEach(card => {
+
+            const roomId =
+                String(card.dataset.roomId || "");
+
+            const room = rooms.find(room =>
+                String(room._id || room.id) === roomId
+            );
+
+            if (!room) return;
+
+            const roomNumber =
+                String(room.roomNumber || "");
+
+            const roomSeating = sourceSeating.filter(item => {
+
+                return (
+                    String(item.roomId || "") === roomId ||
+                    (
+                        !item.roomId &&
+                        String(item.roomNumber || "") === roomNumber
+                    )
+                );
+
+            });
+
+            const capacity =
+                getRoomCapacity(room);
+
+            const allocated =
+                roomSeating.length;
+
+            const remaining =
+                Math.max(0, capacity - allocated);
+
+            const cohortGroups = new Map();
+
+            roomSeating.forEach(item => {
+
+                const registerNumber =
+                    String(item.registerNumber || "")
+                        .trim()
+                        .toUpperCase();
+
+                const student =
+                    studentMap.get(registerNumber);
+
+                if (!student) {
+                    console.warn(
+                        "Student not found for allocation preview:",
+                        registerNumber
+                    );
+                    return;
+                }
+
+                const cohortKey =
+                    getStudentCohortKey(student);
+
+                if (!cohortKey) return;
+
+                if (!cohortGroups.has(cohortKey)) {
+                    cohortGroups.set(cohortKey, []);
+                }
+
+                cohortGroups.get(cohortKey).push(registerNumber);
+
+            });
+
+            const content =
+                card.querySelector(
+                    ".allocation-preview-content"
+                );
+
+            if (!content) return;
+
+            if (!allocated) {
+
+                content.innerHTML = `
+                    <span class="text-muted">
+                        Seating not generated yet.
+                    </span>
+                `;
+
+            } else {
+
+                let rows = "";
+
+                cohortGroups.forEach((registers, key) => {
+
+                    const parts = key.split("|");
+
+                    const department =
+                        parts[2] || "Unknown";
+
+                    const paperCode =
+                        parts[3] || "";
+
+                    const ranges =
+                        formatRegisterRanges(registers);
+
+                    rows += `
+                        <div class="allocation-cohort-row">
+
+                            <div class="allocation-cohort-name">
+                                <strong>
+                                    ${escapeHtml(department)}
+                                </strong>
+
+                                <small>
+                                    ${escapeHtml(paperCode)}
+                                </small>
+                            </div>
+
+                            <div class="allocation-cohort-count">
+                                ${registers.length} students
+                            </div>
+
+                            <div class="allocation-register-range">
+                                ${escapeHtml(ranges)}
+                            </div>
+
+                        </div>
+                    `;
+
+                });
+
+                content.innerHTML = rows || `
+                    <span class="text-warning">
+                        Unable to identify cohort details.
+                    </span>
+                `;
+
+            }
+
+            const summary =
+                card.querySelector(".room-allocation-preview");
+
+            if (summary) {
+
+                summary.innerHTML = `
+
+                    <span>
+                        Physical Capacity:
+                        ${capacity}
+                    </span>
+
+                    <span>
+                        Allocated:
+                        ${allocated}
+                    </span>
+
+                    <span>
+                        Remaining:
+                        ${remaining}
+                    </span>
+
+                `;
+
+            }
+
+        });
+
+}
 /* ==========================================
    LOAD MASTER STUDENTS
 ========================================== */
@@ -518,104 +2265,32 @@ function getRegisterNumber(
    GET EXAM DEPARTMENTS
 ========================================== */
 
-function getExamDepartments(
-    exam
-) {
+function getExamDepartments(exam) {
 
     const departments = [];
 
+    if (Array.isArray(exam?.subjects)) {
 
-    if (
-        Array.isArray(
-            exam?.subjects
-        )
-    ) {
+        exam.subjects.forEach(subject => {
 
-        exam.subjects.forEach(
-            subject => {
+            const normalized =
+                normalizeDepartment(
+                    subject?.department
+                );
 
-                if (
-                    Array.isArray(
-                        subject.departments
-                    )
-                ) {
-
-                    subject.departments.forEach(
-                        department => {
-
-                            const normalized =
-                                normalizeDepartment(
-                                    department
-                                );
-
-
-                            if (
-                                normalized &&
-                                !departments.includes(
-                                    normalized
-                                )
-                            ) {
-
-                                departments.push(
-                                    normalized
-                                );
-
-                            }
-
-                        }
-                    );
-
-                }
-
+            if (
+                normalized &&
+                !departments.includes(normalized)
+            ) {
+                departments.push(normalized);
             }
-        );
+
+        });
 
     }
-
-
-    /* --------------------------------------
-       OLD EXAM COMPATIBILITY
-    -------------------------------------- */
-
-    if (
-        departments.length === 0 &&
-        Array.isArray(
-            exam?.departments
-        )
-    ) {
-
-        exam.departments.forEach(
-            department => {
-
-                const normalized =
-                    normalizeDepartment(
-                        department
-                    );
-
-
-                if (
-                    normalized &&
-                    !departments.includes(
-                        normalized
-                    )
-                ) {
-
-                    departments.push(
-                        normalized
-                    );
-
-                }
-
-            }
-        );
-
-    }
-
 
     return departments;
-
 }
-
 
 /* ==========================================
    ALLOWED MASTER DEPARTMENTS
@@ -787,7 +2462,13 @@ function getStudentBatchId(student) {
     }
 
 
-    return "";
+    if (student.admissionBatch) {
+
+    return `SUPP-${String(student.admissionBatch)}`;
+
+}
+
+return "";
 
 }
 
@@ -1182,6 +2863,28 @@ function updateSelectedExam() {
                 String(selectedExamId)
         );
 
+    // Update room-wise cohorts
+    roomCohortSelections = {};
+
+    // Reset all previous room allocation data
+// whenever a different examination is selected.
+
+roomAllocationState = {
+    confirmedByRoom: {},
+    pendingByRoom: {}
+};
+
+activeRoomPlanning = {
+    currentRoomIndex: 0,
+    roomOrder: [],
+    confirmedRooms: [],
+    pendingPlan: null,
+    allocatedRegisters: new Set()
+};
+
+cachedAllocationPlan = null;
+
+    renderRoomCohortConfiguration();
 
     /* --------------------------------------
        NO EXAM SELECTED
@@ -1209,373 +2912,367 @@ function updateSelectedExam() {
 
 
     /* --------------------------------------
-       PARTICIPATING BATCH + SEMESTERS
-    -------------------------------------- */
+   EXAMINATION DATA
+-------------------------------------- */
 
-    const participating =
-        Array.isArray(
-            selectedExam.participatingSemesters
-        )
-            ? selectedExam.participatingSemesters
-            : [];
+const participating =
+    Array.isArray(selectedExam.participatingSemesters)
+        ? selectedExam.participatingSemesters
+        : [];
 
+const examSubjects =
+    Array.isArray(selectedExam.subjects)
+        ? selectedExam.subjects
+        : [];
 
-    if (!participating.length) {
-
-        students = [];
-
-        seating = [];
-
-        updateStatistics();
-
-        renderSeatingTable();
-
-        showAlert(
-            "No Participating Semesters",
-            "This examination does not have any participating batch and semester configured.",
-            "warning"
-        );
-
-        return;
-
-    }
+const supplementaryParticipants =
+    Array.isArray(selectedExam.supplementaryParticipants)
+        ? selectedExam.supplementaryParticipants
+        : [];
 
 
-    /* --------------------------------------
-       EXAM SUBJECTS
-    -------------------------------------- */
+/* --------------------------------------
+   CHECK EXAMINATION PARTICIPANTS
+-------------------------------------- */
 
-    const examSubjects =
-        Array.isArray(
-            selectedExam.subjects
-        )
-            ? selectedExam.subjects
-            : [];
+if (
+    !examSubjects.length &&
+    !supplementaryParticipants.length
+) {
 
+    students = [];
 
-    if (!examSubjects.length) {
+    seating = [];
 
-        students = [];
+    updateStatistics();
 
-        seating = [];
+    renderSeatingTable();
 
-        updateStatistics();
+    showAlert(
+        "No Examination Participants",
+        "This examination has neither regular subjects nor selected supplementary participants.",
+        "warning"
+    );
 
-        renderSeatingTable();
+    return;
 
-        showAlert(
-            "No Examination Subjects",
-            "This examination does not have any subjects configured.",
-            "warning"
-        );
-
-        return;
-
-    }
+}
 
 
-    /* --------------------------------------
-       FIND ELIGIBLE STUDENTS
-    -------------------------------------- */
+/* --------------------------------------
+   FIND ELIGIBLE REGULAR STUDENTS
+-------------------------------------- */
 
-    const examStudents =
-        [];
+const examStudents = [];
+
+if (
+    participating.length > 0 &&
+    examSubjects.length > 0
+) {
+
+    masterStudents.forEach(student => {
+
+        const studentBatchId =
+            getStudentBatchId(student);
+
+        const studentSemester =
+            Number(student.semester);
+
+        const studentDepartment =
+            normalizeDepartment(student.department);
+
+        if (
+            !studentBatchId ||
+            !studentSemester ||
+            !studentDepartment
+        ) {
+            return;
+        }
 
 
-    masterStudents.forEach(
-        student => {
+        const participant =
+            participating.find(item => {
 
-            const studentBatchId =
-                getStudentBatchId(
-                    student
+                const participantBatchId =
+                    getIdValue(item.batch);
+
+                return (
+                    participantBatchId === studentBatchId &&
+                    Number(item.semester) === studentSemester
                 );
 
-
-            const studentSemester =
-                Number(
-                    student.semester
-                );
+            });
 
 
-            const studentDepartment =
-                normalizeDepartment(
-                    student.department
-                );
+        if (!participant) return;
 
 
-            if (
-                !studentBatchId ||
-                !studentSemester ||
-                !studentDepartment
-            ) {
-
-                return;
-
-            }
+        const paper =
+            findStudentExamPaper(
+                student,
+                selectedExam
+            );
 
 
-            /* --------------------------------
-               Check Batch + Semester
-            -------------------------------- */
-
-            const participant =
-                participating.find(
-                    item => {
-
-                        const participantBatchId =
-                            getIdValue(
-                                item.batch
-                            );
-
-
-                        return (
-
-                            participantBatchId ===
-                            studentBatchId
-
-                            &&
-
-                            Number(
-                                item.semester
-                            ) ===
-                            studentSemester
-
-                        );
-
-                    }
-                );
-
-
-            if (!participant) {
-
-                return;
-
-            }
-
-
-            /* --------------------------------
-               Find EXACT examination paper
-            -------------------------------- */
-
-            const paper =
-                findStudentExamPaper(
-                    student,
-                    selectedExam
-                );
-
-
-            if (!paper) {
-
-                /*
-                   Don't add the student yet.
-
-                   We handle missing papers
-                   below so the generator can
-                   stop safely.
-                */
-
-                examStudents.push({
-
-                    ...student,
-
-                    __paperMissing: true,
-
-                    __paper: null
-
-                });
-
-                return;
-
-            }
-
+        if (!paper) {
 
             examStudents.push({
 
                 ...student,
 
-                __paperMissing: false,
+                __paperMissing: true,
 
-                __paper: paper
+                __paper: null
 
             });
 
+            return;
+
         }
+
+
+        examStudents.push({
+
+            ...student,
+
+            __paperMissing: false,
+
+            __paper: paper
+
+        });
+
+    });
+
+}
+
+
+/* --------------------------------------
+   CHECK MISSING REGULAR PAPER INFORMATION
+-------------------------------------- */
+
+const studentsWithoutPaper =
+    examStudents.filter(
+        student => student.__paperMissing
     );
 
+if (studentsWithoutPaper.length > 0) {
 
-    /* --------------------------------------
-       CHECK MISSING PAPER INFORMATION
-    -------------------------------------- */
+    console.error(
+        "Students without examination paper:",
+        studentsWithoutPaper
+    );
 
-    const studentsWithoutPaper =
-        examStudents.filter(
-            student =>
-                student.__paperMissing
+    students = [];
+
+    seating = [];
+
+    updateStatistics();
+
+    renderSeatingTable();
+
+    showAlert(
+        "Paper Information Missing",
+        `${studentsWithoutPaper.length} student(s) could not be matched to an examination paper for their batch, semester and department. Seating cannot be generated safely.`,
+        "error"
+    );
+
+    return;
+
+}
+
+
+/* --------------------------------------
+   PREPARE SUPPLEMENTARY STUDENTS
+-------------------------------------- */
+
+const supplementaryStudents =
+    supplementaryParticipants.map(participant => {
+
+        const admissionBatch =
+            String(participant.admissionBatch || "Unknown Batch");
+
+        const paper = {
+
+            subjectCode: participant.paperCode,
+
+            subjectName: participant.paperName,
+
+            paperCode: participant.paperCode,
+
+            paperName: participant.paperName,
+
+            department: participant.department,
+
+            semester: normalizeSemester(participant.semester)
+
+        };
+
+        return {
+
+            _id: String(participant.supplementaryStudentId),
+
+            supplementaryStudentId:
+                participant.supplementaryStudentId,
+
+            registerNumber:
+                participant.registerNumber,
+
+            name:
+                participant.name,
+
+            department:
+                participant.department,
+
+            programme:
+                participant.programme,
+
+            semester:
+    normalizeSemester(participant.semester),
+            admissionBatch,
+
+            // Synthetic ID keeps supplementary groups
+            // separate from regular MongoDB batch IDs.
+            batchId: `SUPP-${admissionBatch}`,
+
+            batchName: admissionBatch,
+
+            __supplementaryEntry: true,
+
+            __paperMissing: false,
+
+            __paper: paper
+
+        };
+
+    });
+    
+   /* --------------------------------------
+   COMBINE WITHOUT DUPLICATES
+-------------------------------------- */
+
+const combinedStudents = [
+
+    ...examStudents
+
+];
+
+
+const existingRegisters = new Set();
+
+
+/* ======================================
+   ADD REGULAR STUDENT REGISTER NUMBERS
+====================================== */
+
+combinedStudents.forEach(student => {
+
+    const registerNumber =
+        getRegisterNumber(student);
+
+    if (registerNumber) {
+
+        existingRegisters.add(
+            String(registerNumber).trim().toUpperCase()
         );
-
-
-    if (
-        studentsWithoutPaper.length > 0
-    ) {
-
-        console.error(
-            "Students without examination paper:",
-            studentsWithoutPaper
-        );
-
-        students = [];
-
-        seating = [];
-
-        updateStatistics();
-
-        renderSeatingTable();
-
-        showAlert(
-            "Paper Information Missing",
-            `${studentsWithoutPaper.length} student(s) could not be matched to an examination paper for their batch, semester and department. Seating cannot be generated safely.`,
-            "error"
-        );
-
-        return;
 
     }
 
-
-    /* --------------------------------------
-       ADDITIONAL ENTRIES
-    -------------------------------------- */
-
-    const additionalStudents =
-        getAdditionalStudents(
-            selectedExam._id
-        );
+});
 
 
-    /*
-       Additional Entries must also have
-       enough information to enforce the
-       same-paper rule.
+/* ======================================
+   ADD SUPPLEMENTARY STUDENTS
+====================================== */
 
-       We don't silently put unknown-paper
-       students into the arrangement.
-    */
+supplementaryStudents.forEach(student => {
 
-    additionalStudents.forEach(
-        student => {
+    const registerNumber =
+        getRegisterNumber(student);
 
-            const paper =
-                findStudentExamPaper(
-                    student,
-                    selectedExam
-                );
-
-
-            student.__paper =
-                paper || null;
-
-
-            student.__paperMissing =
-                !paper;
-
-        }
-    );
-
-
-    const additionalWithoutPaper =
-        additionalStudents.filter(
-            student =>
-                student.__paperMissing
-        );
-
+    const normalizedRegister =
+        String(registerNumber || "")
+            .trim()
+            .toUpperCase();
 
     if (
-        additionalWithoutPaper.length > 0
+        normalizedRegister &&
+        !existingRegisters.has(normalizedRegister)
     ) {
 
-        console.warn(
-            "Additional entries without paper information:",
-            additionalWithoutPaper
-        );
+        combinedStudents.push(student);
 
-        /*
-           Don't add them to the seating pool.
-           They can be handled later through
-           Additional Entries with paper data.
-        */
+        existingRegisters.add(normalizedRegister);
 
     }
 
-
-    /* --------------------------------------
-       COMBINE WITHOUT DUPLICATES
-    -------------------------------------- */
-
-    const combinedStudents =
-        [
-            ...examStudents
-        ];
+});
 
 
-    const existingRegisters =
-        new Set();
+/* ======================================
+   ADDITIONAL ENTRIES
+====================================== */
+
+const additionalStudents =
+    getAdditionalStudents(selectedExam._id);
 
 
-    examStudents.forEach(
-        student => {
+additionalStudents.forEach(student => {
 
-            const registerNumber =
-                getRegisterNumber(
-                    student
-                );
+    student.__additionalEntry = true;
+
+    const paper =
+        findStudentExamPaper(
+            student,
+            selectedExam
+        );
+
+    student.__paper = paper || null;
+
+    student.__paperMissing = !paper;
+
+});
 
 
-            if (registerNumber) {
-
-                existingRegisters.add(
-                    registerNumber
-                );
-
-            }
-
-        }
+const additionalWithoutPaper =
+    additionalStudents.filter(
+        student => student.__paperMissing
     );
 
 
-    additionalStudents
-        .filter(
-            student =>
-                !student.__paperMissing
-        )
-        .forEach(
-            student => {
+if (additionalWithoutPaper.length > 0) {
 
-                const registerNumber =
-                    getRegisterNumber(
-                        student
-                    );
+    console.warn(
+        "Additional entries without paper information:",
+        additionalWithoutPaper
+    );
+
+}
 
 
-                if (
-                    registerNumber &&
-                    !existingRegisters.has(
-                        registerNumber
-                    )
-                ) {
+additionalStudents
+    .filter(student => !student.__paperMissing)
+    .forEach(student => {
 
-                    combinedStudents.push(
-                        student
-                    );
+        const registerNumber =
+            getRegisterNumber(student);
 
-                    existingRegisters.add(
-                        registerNumber
-                    );
+        const normalizedRegister =
+            String(registerNumber || "")
+                .trim()
+                .toUpperCase();
 
-                }
+        if (
+            normalizedRegister &&
+            !existingRegisters.has(normalizedRegister)
+        ) {
 
-            }
-        );
+            combinedStudents.push(student);
 
+            existingRegisters.add(normalizedRegister);
+
+        }
+
+    });
 
     /* --------------------------------------
        SAVE CURRENT STUDENTS
@@ -1583,6 +3280,11 @@ function updateSelectedExam() {
 
     students =
         combinedStudents;
+
+    // Refresh room-wise cohort counts
+// using the newly loaded student records.
+
+renderRoomCohortConfiguration();
 
 
     /* --------------------------------------
@@ -1687,6 +3389,58 @@ function getRoomCapacity(
 
 }
 
+/* =========================================================
+   SEAT LABELS
+========================================================= */
+
+function getSeatLabelsForCapacity(capacity) {
+
+    const count =
+        Math.max(
+            0,
+            Number(capacity) || 0
+        );
+
+    /*
+       SmartSeat physical seat order:
+
+       1 student  → A
+
+       2 students → A, B
+
+       3 students → A, C, B
+    */
+
+    if (count === 1) {
+        return ["A"];
+    }
+
+    if (count === 2) {
+        return ["A", "B"];
+    }
+
+    if (count === 3) {
+        return ["A", "C", "B"];
+    }
+
+    const labels = [
+        "A",
+        "C",
+        "B",
+        "D",
+        "E",
+        "F",
+        "G",
+        "H",
+        "I",
+        "J"
+    ];
+
+    return labels.slice(
+        0,
+        count
+    );
+}
 
 /* ==========================================
    CREATE PHYSICAL SEATS
@@ -1698,213 +3452,59 @@ function createRoomSeats(
 
     const seats = [];
 
-
     const rowsLeft =
-        Number(
-            room?.rowsLeft || 0
-        );
-
+        Number(room?.rowsLeft || 0);
 
     const rowsRight =
-        Number(
-            room?.rowsRight || 0
-        );
-
+        Number(room?.rowsRight || 0);
 
     const studentsPerBench =
-        Number(
-            room?.studentsPerBench || 0
+        Number(room?.studentsPerBench || 0);
+
+    if (studentsPerBench <= 0) {
+        return seats;
+    }
+
+    const seatLabels =
+        getSeatLabelsForCapacity(
+            studentsPerBench
         );
 
+    function addColumnSeats(column, rows) {
 
-    /* ======================================
-       COLUMN A
-    ====================================== */
-
-    for (
-        let bench = 1;
-        bench <= rowsLeft;
-        bench++
-    ) {
-
-        /*
-           First position
-           A
-        */
-
-        if (
-            studentsPerBench >= 1
+        for (
+            let bench = 1;
+            bench <= rows;
+            bench++
         ) {
 
-            seats.push({
+            seatLabels.forEach(
+                seat => {
 
-                roomId:
-                    room._id,
+                    seats.push({
 
-                roomNumber:
-                    room.roomNumber,
+                        roomId: room._id,
 
-                column:
-                    "A",
+                        roomNumber:
+                            room.roomNumber,
 
-                bench,
+                        column,
 
-                seat:
-                    "A"
+                        bench,
 
-            });
+                        seat
 
-        }
+                    });
 
-
-        /*
-           Middle position
-           C
-        */
-
-        if (
-            studentsPerBench >= 3
-        ) {
-
-            seats.push({
-
-                roomId:
-                    room._id,
-
-                roomNumber:
-                    room.roomNumber,
-
-                column:
-                    "A",
-
-                bench,
-
-                seat:
-                    "C"
-
-            });
-
-        }
-
-
-        /*
-           Third position
-           B
-        */
-
-        if (
-            studentsPerBench >= 2
-        ) {
-
-            seats.push({
-
-                roomId:
-                    room._id,
-
-                roomNumber:
-                    room.roomNumber,
-
-                column:
-                    "A",
-
-                bench,
-
-                seat:
-                    "B"
-
-            });
+                }
+            );
 
         }
 
     }
 
-
-    /* ======================================
-       COLUMN B
-    ====================================== */
-
-    for (
-        let bench = 1;
-        bench <= rowsRight;
-        bench++
-    ) {
-
-        if (
-            studentsPerBench >= 1
-        ) {
-
-            seats.push({
-
-                roomId:
-                    room._id,
-
-                roomNumber:
-                    room.roomNumber,
-
-                column:
-                    "B",
-
-                bench,
-
-                seat:
-                    "A"
-
-            });
-
-        }
-
-
-        if (
-            studentsPerBench >= 3
-        ) {
-
-            seats.push({
-
-                roomId:
-                    room._id,
-
-                roomNumber:
-                    room.roomNumber,
-
-                column:
-                    "B",
-
-                bench,
-
-                seat:
-                    "C"
-
-            });
-
-        }
-
-
-        if (
-            studentsPerBench >= 2
-        ) {
-
-            seats.push({
-
-                roomId:
-                    room._id,
-
-                roomNumber:
-                    room.roomNumber,
-
-                column:
-                    "B",
-
-                bench,
-
-                seat:
-                    "B"
-
-            });
-
-        }
-
-    }
-
+    addColumnSeats("A", rowsLeft);
+    addColumnSeats("B", rowsRight);
 
     return seats;
 
@@ -2020,50 +3620,30 @@ function getStudentPaperKey(student) {
         selectedExam.subjects.find(
             subject => {
 
-                const departments =
-                    Array.isArray(
-                        subject?.departments
-                    )
-                        ? subject.departments
-                        : [];
+                const subjectDepartment =
+    normalizeDepartment(
+        subject?.department
+    );
 
+/*
+   BCOM.CA/CP represents
+   both BCOM.CA and BCOM.CP.
+*/
 
-                return departments.some(
-                    examDepartment => {
+if (
+    subjectDepartment ===
+    "BCOM.CA/CP"
+) {
+    return (
+        studentDepartment === "BCOM.CA" ||
+        studentDepartment === "BCOM.CP"
+    );
+}
 
-                        const normalized =
-                            normalizeDepartment(
-                                examDepartment
-                            );
-
-
-                        /*
-                           BCOM.CA/CP represents
-                           both BCOM.CA and BCOM.CP.
-                        */
-
-                        if (
-                            normalized ===
-                            "BCOM.CA/CP"
-                        ) {
-
-                            return (
-                                studentDepartment ===
-                                    "BCOM.CA" ||
-                                studentDepartment ===
-                                    "BCOM.CP"
-                            );
-
-                        }
-
-
-                        return (
-                            normalized ===
-                            studentDepartment
-                        );
-
-                    }
-                );
+return (
+    subjectDepartment ===
+    studentDepartment
+);
 
             }
         );
@@ -2119,6 +3699,106 @@ function getStudentPaperKey(student) {
     return "UNKNOWN_PAPER";
 
 }
+
+function normalizeSemester(value) {
+
+    if (value === null || value === undefined) {
+        return null;
+    }
+
+    const semester = String(value).trim().toUpperCase();
+
+    const romanSemesters = {
+        I: 1,
+        II: 2,
+        III: 3,
+        IV: 4,
+        V: 5,
+        VI: 6,
+        VII: 7,
+        VIII: 8
+    };
+
+    if (romanSemesters[semester]) {
+        return romanSemesters[semester];
+    }
+
+    const numericSemester = Number(semester);
+
+    if (
+        Number.isInteger(numericSemester) &&
+        numericSemester > 0
+    ) {
+        return numericSemester;
+    }
+
+    return null;
+}
+/* ==========================================
+   GET STUDENT COHORT KEY
+========================================== */
+
+function getStudentCohortKey(student) {
+
+    if (!student || !selectedExam) {
+        return null;
+    }
+
+    const isSupplementary =
+        Boolean(student.__supplementaryEntry);
+
+    const paper = student.__paper;
+
+    if (!paper) {
+        return null;
+    }
+
+    const batchId = isSupplementary
+        ? getStudentBatchId(student)
+        : (
+            getIdValue(paper.batch) ||
+            String(paper.batchId || "")
+        );
+
+    const semester = normalizeSemester(
+    paper.semester ?? student.semester
+);
+
+    const department = normalizeDepartment(
+        paper.department ||
+        paper.departmentName ||
+        paper.program ||
+        paper.course ||
+        paper.subjectDepartment ||
+        student.department
+    );
+
+    const paperCode = String(
+        paper.paperCode ||
+        paper.subjectCode ||
+        paper.code ||
+        paper.courseCode ||
+        ""
+    ).trim();
+
+    if (
+        !batchId ||
+        !semester ||
+        !department ||
+        !paperCode
+    ) {
+        return null;
+    }
+
+    return [
+        String(batchId),
+        String(semester),
+        department,
+        paperCode
+    ].join("|");
+
+}
+
 /* ==========================================
    CHECK BENCH COMPATIBILITY
 ========================================== */
@@ -2630,6 +4310,25 @@ function canShareBench(existingStudents, candidate) {
 
     for (const existingStudent of existingStudents) {
 
+        /*
+           Additional / supplementary entries must not
+           occupy the middle position of a 3-seat bench.
+           Therefore never allow three additional entries
+           to form the same 3-seat bench.
+        */
+
+        if (
+            candidate?.__additionalEntry &&
+            existingStudents.filter(
+                student =>
+                    student?.__additionalEntry
+            ).length >= 2
+        ) {
+
+            return false;
+
+        }
+
         const existingDepartment =
             normalizeDepartment(
                 existingStudent?.department
@@ -2903,11 +4602,2128 @@ async function saveSeatingToDatabase() {
     }
 }
 
+function compareRegisterNumbers(a, b) {
+
+    const regA =
+        String(
+            getRegisterNumber(a) || ""
+        ).toUpperCase();
+
+    const regB =
+        String(
+            getRegisterNumber(b) || ""
+        ).toUpperCase();
+
+
+    const matchA =
+        regA.match(/^(.*?)(\d+)$/);
+
+    const matchB =
+        regB.match(/^(.*?)(\d+)$/);
+
+
+    if (
+        matchA &&
+        matchB
+    ) {
+
+        const prefixA =
+            matchA[1];
+
+        const prefixB =
+            matchB[1];
+
+
+        if (
+            prefixA !== prefixB
+        ) {
+
+            return prefixA.localeCompare(
+                prefixB
+            );
+
+        }
+
+
+        return (
+            Number(matchA[2]) -
+            Number(matchB[2])
+        );
+
+    }
+
+
+    return regA.localeCompare(
+        regB,
+        undefined,
+        {
+            numeric: true
+        }
+    );
+
+}
+
+function chooseSeedStudent(pool) {
+
+    if (!pool.length) {
+        return null;
+    }
+
+    const groupCounts = new Map();
+
+    pool.forEach(item => {
+
+        const count =
+            groupCounts.get(item.groupKey) || 0;
+
+        groupCounts.set(
+            item.groupKey,
+            count + 1
+        );
+
+    });
+
+    const sorted = [...pool].sort((a, b) => {
+
+        const countA =
+            groupCounts.get(a.groupKey) || 0;
+
+        const countB =
+            groupCounts.get(b.groupKey) || 0;
+
+        // Preserve the existing largest-group priority.
+        if (countA !== countB) {
+            return countB - countA;
+        }
+
+        // Always choose the earliest register number.
+        return compareRegisterNumbers(
+            a.student,
+            b.student
+        );
+
+    });
+
+    // No random selection.
+    return sorted[0];
+
+}
+
+function chooseCompatibleStudent(
+    currentBench,
+    pool,
+    excludedKeys
+) {
+
+    const candidates = [];
+
+    for (const item of pool) {
+
+        if (excludedKeys.has(item.student)) {
+            continue;
+        }
+
+        if (
+            canShareBench(
+                currentBench,
+                item.student
+            )
+        ) {
+            candidates.push(item);
+        }
+
+    }
+
+    if (!candidates.length) {
+        return null;
+    }
+
+    const groupCounts = new Map();
+
+    pool.forEach(item => {
+
+        const count =
+            groupCounts.get(item.groupKey) || 0;
+
+        groupCounts.set(
+            item.groupKey,
+            count + 1
+        );
+
+    });
+
+    candidates.sort((a, b) => {
+
+        const countA =
+            groupCounts.get(a.groupKey) || 0;
+
+        const countB =
+            groupCounts.get(b.groupKey) || 0;
+
+        if (countA !== countB) {
+            return countB - countA;
+        }
+
+        return compareRegisterNumbers(
+            a.student,
+            b.student
+        );
+
+    });
+
+    // Choose the earliest compatible candidate.
+    return candidates[0];
+
+}
+
+function createValidBench(
+    pool,
+    capacity
+) {
+
+    if (
+        !pool.length
+    ) {
+
+        return null;
+
+    }
+
+
+    const seed =
+        chooseSeedStudent(
+            pool
+        );
+
+
+    if (
+        !seed
+    ) {
+
+        return null;
+
+    }
+
+
+    const benchStudents = [
+        seed.student
+    ];
+
+
+    const used =
+        new Set();
+
+
+    used.add(
+        seed.student
+    );
+
+
+    while (
+        benchStudents.length <
+        capacity
+    ) {
+
+        const next =
+            chooseCompatibleStudent(
+                benchStudents,
+                pool,
+                used
+            );
+
+
+        if (
+            !next
+        ) {
+
+            /*
+               This bench could not be filled.
+            */
+
+            return null;
+
+        }
+
+
+        benchStudents.push(
+            next.student
+        );
+
+
+        used.add(
+            next.student
+        );
+
+    }
+
+
+    /*
+       Final strict validation.
+    */
+
+    for (
+        let i = 0;
+        i <
+        benchStudents.length;
+        i++
+    ) {
+
+        for (
+            let j = i + 1;
+            j <
+            benchStudents.length;
+            j++
+        ) {
+
+            if (
+                !canShareBench(
+                    [benchStudents[i]],
+                    benchStudents[j]
+                )
+            ) {
+
+                return null;
+
+            }
+
+        }
+
+    }
+
+
+    return benchStudents;
+
+}
+
+function removeBenchStudents(
+    pool,
+    benchStudents
+) {
+
+    const used =
+        new Set(
+            benchStudents
+        );
+
+
+    return pool.filter(
+        item =>
+            !used.has(
+                item.student
+            )
+    );
+
+}
+
+function getRoomEligibleRemainingStudents(roomId) {
+
+    const selectedKeys =
+        roomCohortSelections[String(roomId)] || [];
+
+    if (!selectedKeys.length) {
+        return [];
+    }
+
+    const allocatedRegisters =
+        getAllocatedRegisterNumbers();
+
+    const normalizeKey = key => {
+
+        const parts = String(key).split("|");
+
+        if (parts.length !== 4) {
+            return "";
+        }
+
+        return [
+            parts[0].trim(),
+            Number(parts[1]),
+            normalizeDepartment(parts[2]),
+            parts[3].trim().toUpperCase()
+        ].join("|");
+
+    };
+
+    const normalizedSelectedKeys =
+        new Set(selectedKeys.map(normalizeKey));
+
+    return students.filter(student => {
+
+        const registerNumber =
+            getRegisterNumber(student);
+
+        if (!registerNumber) {
+            return false;
+        }
+
+        // Never include students confirmed in earlier rooms.
+        if (allocatedRegisters.has(registerNumber)) {
+            return false;
+        }
+
+        const cohortKey =
+            getStudentCohortKey(student);
+
+        if (!cohortKey) {
+            return false;
+        }
+
+        return normalizedSelectedKeys.has(
+            normalizeKey(cohortKey)
+        );
+
+    });
+
+}
+
+/* ==========================================
+   ROOM-WISE ALLOCATION OPTIMIZER
+   Bounded look-ahead search
+========================================== */
+
+function getCohortLeftoverPenalty(pool, initialPool) {
+
+    const remainingCounts = new Map();
+    const initialCounts = new Map();
+
+    initialPool.forEach(item => {
+
+        const key = item.groupKey;
+
+        initialCounts.set(
+            key,
+            (initialCounts.get(key) || 0) + 1
+        );
+
+    });
+
+    pool.forEach(item => {
+
+        const key = item.groupKey;
+
+        remainingCounts.set(
+            key,
+            (remainingCounts.get(key) || 0) + 1
+        );
+
+    });
+
+    let penalty = 0;
+
+    for (const [key, remaining] of remainingCounts) {
+
+        if (!remaining) continue;
+
+        const originalCount = initialCounts.get(key) || 1;
+
+        // Every incomplete cohort receives a penalty.
+        // Smaller cohorts receive stronger protection.
+        const cohortWeight = 100000 / originalCount;
+
+        // Penalize both splitting a cohort and
+        // the number of students left behind.
+        penalty += cohortWeight;
+
+        penalty += (
+            remaining / originalCount
+        ) * 100000;
+
+    }
+
+    return penalty;
+
+}
+
+function getRoomPlanScore(state, initialPool) {
+
+    const allocated =
+        state.benches.reduce(
+            (total, bench) =>
+                total + bench.students.length,
+            0
+        );
+
+    const leftoverPenalty =
+        getCohortLeftoverPenalty(
+            state.remaining,
+            initialPool
+        );
+
+    // Penalize benches containing only one student
+    // when a better pairing can be found.
+    const singletonPenalty =
+        state.benches.reduce(
+            (total, bench) =>
+                total + (
+                    bench.students.length === 1
+                        ? 100000
+                        : 0
+                ),
+            0
+        );
+
+    return (
+        allocated * 1000000 -
+        leftoverPenalty -
+        singletonPenalty
+    );
+
+}
+
+// ==========================================
+// GENERATE MULTIPLE COMPATIBLE PAIR OPTIONS
+// ==========================================
+
+function createRoomPairCandidates(pool) {
+
+    const candidates = new Map();
+    const cohortGroups = new Map();
+
+    const MAX_PAIR_OPTIONS_PER_COHORT_COMBINATION = 4;
+
+    // Group actual students by cohort.
+    pool.forEach(item => {
+
+        if (!cohortGroups.has(item.groupKey)) {
+            cohortGroups.set(item.groupKey, []);
+        }
+
+        cohortGroups.get(item.groupKey).push(item);
+
+    });
+
+    // Keep register order inside every cohort.
+    cohortGroups.forEach(group => {
+
+        group.sort((a, b) =>
+            compareRegisterNumbers(a.student, b.student)
+        );
+
+    });
+
+    const groups = [...cohortGroups.entries()];
+
+    // Compare pairs using the same ordering as the previous version.
+    function comparePairOptions(a, b) {
+
+        const regA1 = a.registerA.match(/^(.*?)(\d+)$/);
+        const regA2 = a.registerB.match(/^(.*?)(\d+)$/);
+
+        const regB1 = b.registerA.match(/^(.*?)(\d+)$/);
+        const regB2 = b.registerB.match(/^(.*?)(\d+)$/);
+
+        if (regA1 && regA2 && regB1 && regB2) {
+
+            const distanceA =
+                Math.abs(Number(regA1[2]) - Number(regA2[2]));
+
+            const distanceB =
+                Math.abs(Number(regB1[2]) - Number(regB2[2]));
+
+            if (distanceA !== distanceB) {
+                return distanceA - distanceB;
+            }
+
+        }
+
+        return (
+            compareRegisterNumbers(
+                { registerNumber: a.registerA },
+                { registerNumber: b.registerA }
+            ) ||
+            compareRegisterNumbers(
+                { registerNumber: a.registerB },
+                { registerNumber: b.registerB }
+            )
+        );
+
+    }
+
+    // Explore every pair of cohorts.
+    for (let i = 0; i < groups.length; i++) {
+
+        for (let j = i + 1; j < groups.length; j++) {
+
+            const groupA = groups[i][1];
+            const groupB = groups[j][1];
+
+            // Keep only the best four compatible pairs.
+            const bestPairs = [];
+
+            for (const itemA of groupA) {
+
+                for (const itemB of groupB) {
+
+                    if (
+                        !canShareBench(
+                            [itemA.student],
+                            itemB.student
+                        )
+                    ) {
+                        continue;
+                    }
+
+                    const pair = {
+                        students: [
+                            itemA.student,
+                            itemB.student
+                        ],
+                        registerA: getRegisterNumber(itemA.student),
+                        registerB: getRegisterNumber(itemB.student)
+                    };
+
+                    // Find where this pair belongs in the
+                    // small, already-sorted bestPairs array.
+                    let insertAt = bestPairs.findIndex(existing =>
+                        comparePairOptions(pair, existing) < 0
+                    );
+
+                    if (insertAt === -1) {
+                        bestPairs.push(pair);
+                    } else {
+                        bestPairs.splice(insertAt, 0, pair);
+                    }
+
+                    // Discard anything outside the best four.
+                    if (
+                        bestPairs.length >
+                        MAX_PAIR_OPTIONS_PER_COHORT_COMBINATION
+                    ) {
+                        bestPairs.pop();
+                    }
+
+                }
+
+            }
+
+            // Add the retained pairs to the candidate map.
+            bestPairs.forEach(pair => {
+
+                const key = pair.students
+                    .map(getRegisterNumber)
+                    .sort()
+                    .join("|");
+
+                candidates.set(key, pair.students);
+
+            });
+
+        }
+
+    }
+
+    // Allow singleton allocation only when a student
+    // has no compatible partner in the remaining pool.
+    pool.forEach(item => {
+
+        const hasCompatiblePartner = pool.some(other => {
+
+            if (other.student === item.student) {
+                return false;
+            }
+
+            return canShareBench(
+                [item.student],
+                other.student
+            );
+
+        });
+
+        if (!hasCompatiblePartner) {
+
+            const key = getRegisterNumber(item.student);
+
+            candidates.set(key, [item.student]);
+
+        }
+
+    });
+
+    return [...candidates.values()];
+
+}
+
+// ==========================================
+// GENERATE CANDIDATES FOR LARGER BENCHES
+// ==========================================
+
+function createRoomBenchCandidates(pool, capacity) {
+
+    if (!pool.length) {
+        return [];
+    }
+
+    // Two-seat benches retain the existing pair search.
+    if (capacity === 2) {
+        return createRoomPairCandidates(pool);
+    }
+
+    const candidates = new Map();
+
+    // Calculate cohort counts only once.
+    const cohortCounts = new Map();
+
+    pool.forEach(item => {
+
+        cohortCounts.set(
+            item.groupKey,
+            (cohortCounts.get(item.groupKey) || 0) + 1
+        );
+
+    });
+
+    const getCount = item =>
+        cohortCounts.get(item.groupKey) || 0;
+
+    const sortedSeeds = [...pool].sort((a, b) => {
+
+        const countA = getCount(a);
+        const countB = getCount(b);
+
+        if (countA !== countB) {
+            return countB - countA;
+        }
+
+        return compareRegisterNumbers(
+            a.student,
+            b.student
+        );
+
+    });
+
+    const seedLimit =
+        Math.min(sortedSeeds.length, 16);
+
+    const strategies = [
+        "largest",
+        "smallest",
+        "earliest"
+    ];
+
+    // ==========================================
+    // HELPER: SAVE A VALID BENCH CANDIDATE
+    // ==========================================
+
+    function addCandidate(bench) {
+
+        if (!bench.length) return;
+
+        // Validate every student against every other student.
+        for (let i = 0; i < bench.length; i++) {
+
+            for (let j = i + 1; j < bench.length; j++) {
+
+                if (
+                    !canShareBench(
+                        [bench[i]],
+                        bench[j]
+                    )
+                ) {
+                    return;
+                }
+
+            }
+
+        }
+
+        const key = bench
+            .map(getRegisterNumber)
+            .sort()
+            .join("|");
+
+        candidates.set(key, bench);
+
+    }
+
+    // ==========================================
+    // SEARCH 1: EXISTING BOUNDED GREEDY SEARCH
+    // ==========================================
+
+    for (
+        let seedIndex = 0;
+        seedIndex < seedLimit;
+        seedIndex++
+    ) {
+
+        const seed = sortedSeeds[seedIndex];
+
+        for (const strategy of strategies) {
+
+            const bench = [seed.student];
+
+            const used = new Set([seed.student]);
+
+            while (bench.length < capacity) {
+
+                const compatible = pool.filter(item => {
+
+                    if (used.has(item.student)) {
+                        return false;
+                    }
+
+                    return canShareBench(
+                        bench,
+                        item.student
+                    );
+
+                });
+
+                if (!compatible.length) {
+                    break;
+                }
+
+                compatible.sort((a, b) => {
+
+                    const countA = getCount(a);
+                    const countB = getCount(b);
+
+                    if (
+                        strategy === "largest" &&
+                        countA !== countB
+                    ) {
+                        return countB - countA;
+                    }
+
+                    if (
+                        strategy === "smallest" &&
+                        countA !== countB
+                    ) {
+                        return countA - countB;
+                    }
+
+                    return compareRegisterNumbers(
+                        a.student,
+                        b.student
+                    );
+
+                });
+
+                const next = compatible[0];
+
+                bench.push(next.student);
+                used.add(next.student);
+
+            }
+
+            addCandidate(bench);
+
+        }
+
+    }
+
+    // ==========================================
+    // SEARCH 2: TARGETED EXHAUSTIVE TRIPLE SEARCH
+    // ==========================================
+
+    /*
+       When only a small number of students remain,
+       greedy selection can miss a valid combination.
+
+       Example:
+       A + B = incompatible
+       A + C = incompatible
+       B + C + D = valid
+
+       Search all possible triples in small pools.
+
+       This is deliberately bounded to avoid freezing
+       the browser during large-room calculations.
+    */
+
+    if (capacity >= 3 && pool.length <= 12) {
+
+        const students = pool.map(item => item.student);
+
+        for (let i = 0; i < students.length; i++) {
+
+            for (let j = i + 1; j < students.length; j++) {
+
+                if (
+                    !canShareBench(
+                        [students[i]],
+                        students[j]
+                    )
+                ) {
+                    continue;
+                }
+
+                for (let k = j + 1; k < students.length; k++) {
+
+                    const triple = [
+                        students[i],
+                        students[j],
+                        students[k]
+                    ];
+
+                    // Check all three students together.
+                    if (
+                        canShareBench(
+                            triple.slice(0, 2),
+                            triple[2]
+                        )
+                    ) {
+
+                        addCandidate(triple);
+
+                    }
+
+                }
+
+            }
+
+        }
+
+    }
+
+    return [...candidates.values()];
+
+}
+
+// ==========================================
+// ROOM-WIDE BENCH ALLOCATION OPTIMIZER
+// ==========================================
+
+function optimizeRoomBenchAllocation(
+    eligibleStudents,
+    physicalBenches
+) {
+
+    const initialPool = eligibleStudents.map(student => ({
+        student,
+        groupKey: getStudentCohortKey(student)
+    }));
+
+    // Cache candidate generation for identical remaining pools.
+const benchCandidateCache = new Map();
+
+function getCachedBenchCandidates(pool, capacity) {
+
+    const registerSignature = pool
+        .map(item => getRegisterNumber(item.student))
+        .sort()
+        .join("|");
+
+    const cacheKey = `${capacity}::${registerSignature}`;
+
+    if (benchCandidateCache.has(cacheKey)) {
+        return benchCandidateCache.get(cacheKey);
+    }
+
+    const candidates = createRoomBenchCandidates(
+        pool,
+        capacity
+    );
+
+    benchCandidateCache.set(cacheKey, candidates);
+
+    return candidates;
+}
+
+    let beam = [{
+        remaining: initialPool,
+        benches: []
+    }];
+
+    const BEAM_WIDTH = 35;
+
+    for (const [benchKey, benchSeats] of physicalBenches) {
+
+        const nextBeam = [];
+
+        for (const state of beam) {
+
+            if (!state.remaining.length) {
+
+                nextBeam.push(state);
+                continue;
+
+            }
+
+            // Option 1: leave this physical bench unused.
+            nextBeam.push({
+                remaining: state.remaining,
+                benches: state.benches
+            });
+
+            const candidates = getCachedBenchCandidates(
+    state.remaining,
+    benchSeats.length
+);
+
+            for (const candidate of candidates) {
+
+                const used = new Set(candidate);
+
+                const remaining =
+                    state.remaining.filter(
+                        item => !used.has(item.student)
+                    );
+
+                nextBeam.push({
+
+                    remaining,
+
+                    benches: [
+                        ...state.benches,
+                        {
+                            benchKey,
+                            students: candidate,
+                            seats: benchSeats.slice(
+                                0,
+                                candidate.length
+                            )
+                        }
+                    ]
+
+                });
+
+            }
+
+        }
+
+        // Deduplicate equivalent cohort distributions.
+        const uniqueStates = new Map();
+
+        nextBeam.forEach(state => {
+
+            const cohortCounts = new Map();
+
+            state.remaining.forEach(item => {
+
+                const key = item.groupKey;
+
+                if (!cohortCounts.has(key)) {
+                    cohortCounts.set(key, {
+                        regular: 0,
+                        additional: 0
+                    });
+                }
+
+                const counts = cohortCounts.get(key);
+
+                if (item.student?.__additionalEntry) {
+                    counts.additional++;
+                } else {
+                    counts.regular++;
+                }
+
+            });
+
+            // Different remaining register numbers must remain
+// different optimizer states, even when cohort counts match.
+const signature = state.remaining
+    .map(item => getRegisterNumber(item.student))
+    .sort()
+    .join("||");
+
+            const existing = uniqueStates.get(signature);
+
+            if (
+                !existing ||
+                getRoomPlanScore(state, initialPool) >
+                getRoomPlanScore(existing, initialPool)
+            ) {
+
+                uniqueStates.set(signature, state);
+
+            }
+
+        });
+
+        beam = [...uniqueStates.values()]
+            .sort((a, b) =>
+                getRoomPlanScore(b, initialPool) -
+                getRoomPlanScore(a, initialPool)
+            )
+            .slice(0, BEAM_WIDTH);
+
+    }
+
+    beam.sort((a, b) =>
+        getRoomPlanScore(b, initialPool) -
+        getRoomPlanScore(a, initialPool)
+    );
+
+    return beam[0] || {
+        remaining: initialPool,
+        benches: []
+    };
+
+}
+
+// ==========================================
+// GLOBAL SUGGESTED ALLOCATION PLANNER
+// ==========================================
+
+function buildSuggestedAllocationPlan() {
+
+    if (!selectedExam) {
+        throw new Error(
+            "Please select an examination first."
+        );
+    }
+
+    if (!students.length) {
+        throw new Error(
+            "No eligible students are available."
+        );
+    }
+
+    if (!rooms.length) {
+        throw new Error(
+            "No examination rooms are configured."
+        );
+    }
+
+    // --------------------------------------
+    // STEP 1: BUILD ALL PHYSICAL BENCHES
+    // --------------------------------------
+
+    const allPhysicalBenches = new Map();
+
+    rooms.forEach(room => {
+
+        const roomId = String(
+            room._id || room.id
+        );
+
+        const physicalSeats =
+            createRoomSeats(room);
+
+        physicalSeats.forEach(seat => {
+
+            const benchKey = [
+                roomId,
+                seat.column,
+                seat.bench
+            ].join("|");
+
+            if (!allPhysicalBenches.has(benchKey)) {
+                allPhysicalBenches.set(
+                    benchKey,
+                    []
+                );
+            }
+
+            allPhysicalBenches
+                .get(benchKey)
+                .push(seat);
+
+        });
+
+    });
+
+    const physicalCapacity = [
+        ...allPhysicalBenches.values()
+    ].reduce(
+        (total, benchSeats) =>
+            total + benchSeats.length,
+        0
+    );
+
+    if (students.length > physicalCapacity) {
+
+        throw new Error(
+            `${students.length} students require seats, but only ${physicalCapacity} physical seats are available.`
+        );
+
+    }
+
+    // --------------------------------------
+    // STEP 2: RUN GLOBAL BENCH OPTIMIZATION
+    // --------------------------------------
+
+    const optimizedPlan =
+        optimizeRoomBenchAllocation(
+            students,
+            allPhysicalBenches
+        );
+
+    // --------------------------------------
+    // STEP 3: PREPARE ROOM-WISE RESULTS
+    // --------------------------------------
+
+    const roomPlans = rooms.map(room => {
+
+        const roomId = String(
+            room._id || room.id
+        );
+
+        const roomSeats =
+            createRoomSeats(room);
+
+        return {
+
+            roomId,
+
+            roomNumber: room.roomNumber,
+
+            capacity: roomSeats.length,
+
+            allocated: 0,
+
+            emptySeats: roomSeats.length,
+
+            benches: [],
+
+            allocations: []
+
+        };
+
+    });
+
+    const roomPlanMap = new Map(
+        roomPlans.map(plan => [
+            plan.roomId,
+            plan
+        ])
+    );
+
+    const assignedRegisters = new Set();
+
+    // --------------------------------------
+    // STEP 4: PLACE OPTIMIZED BENCHES
+    // --------------------------------------
+
+    optimizedPlan.benches.forEach(bench => {
+
+        if (!bench.seats.length) {
+            return;
+        }
+
+        const firstSeat = bench.seats[0];
+
+        const roomId = String(
+            firstSeat.roomId
+        );
+
+        const roomPlan =
+            roomPlanMap.get(roomId);
+
+        if (!roomPlan) {
+            throw new Error(
+                "Optimizer returned an invalid room assignment."
+            );
+        }
+
+        const benchStudents = bench.students;
+
+        const benchAllocations = [];
+
+        benchStudents.forEach((student, index) => {
+
+            const registerNumber = String(
+                getRegisterNumber(student) || ""
+            ).trim().toUpperCase();
+
+            if (!registerNumber) {
+                throw new Error(
+                    "A student has no register number."
+                );
+            }
+
+            if (assignedRegisters.has(registerNumber)) {
+                throw new Error(
+                    `Duplicate student detected: ${registerNumber}`
+                );
+            }
+
+            const seat = bench.seats[index];
+
+            if (!seat) {
+                throw new Error(
+                    `Missing physical seat for ${registerNumber}.`
+                );
+            }
+
+            assignedRegisters.add(registerNumber);
+
+            const allocation = {
+
+                registerNumber,
+
+                name: student.name,
+
+                department: student.department,
+
+                semester: student.semester,
+
+                roomId,
+
+                roomNumber: roomPlan.roomNumber,
+
+                column: seat.column,
+
+                bench: seat.bench,
+
+                seat: seat.seat,
+
+                student
+
+            };
+
+            benchAllocations.push(allocation);
+
+            roomPlan.allocations.push(allocation);
+
+        });
+
+        roomPlan.benches.push({
+
+            column: firstSeat.column,
+
+            bench: firstSeat.bench,
+
+            capacity: bench.seats.length,
+
+            allocated: benchStudents.length,
+
+            students: benchAllocations
+
+        });
+
+        roomPlan.allocated += benchStudents.length;
+
+    });
+
+    // --------------------------------------
+    // STEP 5: CALCULATE EMPTY SEATS
+    // --------------------------------------
+
+    roomPlans.forEach(roomPlan => {
+
+        roomPlan.emptySeats =
+            roomPlan.capacity -
+            roomPlan.allocated;
+
+    });
+
+    // --------------------------------------
+    // STEP 6: FIND UNALLOCATED STUDENTS
+    // --------------------------------------
+
+    const unallocatedStudents =
+        optimizedPlan.remaining.map(
+            item => item.student
+        );
+
+    // --------------------------------------
+    // STEP 7: VALIDATE COMPLETE ALLOCATION
+    // --------------------------------------
+
+    const expectedRegisters = new Set(
+        students.map(student =>
+            String(
+                getRegisterNumber(student) || ""
+            ).trim().toUpperCase()
+        )
+    );
+
+    const missingRegisters = [
+        ...expectedRegisters
+    ].filter(register =>
+        !assignedRegisters.has(register)
+    );
+
+    const unexpectedRegisters = [
+        ...assignedRegisters
+    ].filter(register =>
+        !expectedRegisters.has(register)
+    );
+
+    const allocatedCount =
+        assignedRegisters.size;
+
+    const isComplete =
+        unallocatedStudents.length === 0 &&
+        missingRegisters.length === 0 &&
+        unexpectedRegisters.length === 0 &&
+        allocatedCount === expectedRegisters.size;
+
+    return {
+
+        success: true,
+
+        isComplete,
+
+        totalStudents: students.length,
+
+        totalCapacity: physicalCapacity,
+
+        allocatedCount,
+
+        unallocatedCount:
+            unallocatedStudents.length,
+
+        roomPlans,
+
+        unallocatedStudents,
+
+        missingRegisters,
+
+        unexpectedRegisters,
+
+        generatedAt: new Date().toISOString()
+
+    };
+
+}
+
+// ==========================================
+// SUGGESTED ALLOCATION HTML HELPERS
+// ==========================================
+
+function escapeSuggestedHtml(value) {
+
+    return String(value ?? "").replace(
+        /[&<>"']/g,
+        character => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;"
+        })[character]
+    );
+
+}
+
+
+// ==========================================
+// GET REGISTER NUMBER RANGES
+// ==========================================
+
+function getSuggestedRegisterRanges(registerNumbers) {
+
+    const sorted = [...registerNumbers]
+        .filter(Boolean)
+        .sort((a, b) =>
+            compareRegisterNumbers(a, b)
+        );
+
+    if (!sorted.length) {
+        return "None";
+    }
+
+    return sorted.join(", ");
+
+}
+
+
+// ==========================================
+// RENDER SUGGESTED ALLOCATION
+// ==========================================
+
+function renderSuggestedAllocation(plan) {
+
+    const status =
+        document.getElementById(
+            "suggestedAllocationStatus"
+        );
+
+    const summary =
+        document.getElementById(
+            "suggestedAllocationSummary"
+        );
+
+    const roomsContainer =
+        document.getElementById(
+            "suggestedAllocationRooms"
+        );
+
+    const unallocatedContainer =
+        document.getElementById(
+            "suggestedAllocationUnallocated"
+        );
+
+    const confirmContainer =
+        document.getElementById(
+            "confirmSuggestedAllocationContainer"
+        );
+
+    const confirmButton =
+        document.getElementById(
+            "confirmSuggestedAllocationBtn"
+        );
+
+    if (
+        !status ||
+        !summary ||
+        !roomsContainer ||
+        !unallocatedContainer ||
+        !confirmContainer ||
+        !confirmButton
+    ) {
+        console.error(
+            "Suggested Allocation HTML elements are missing."
+        );
+
+        return;
+    }
+
+    // --------------------------------------
+    // STATUS
+    // --------------------------------------
+
+    status.style.display = "block";
+
+    status.className = plan.isComplete
+        ? "suggested-allocation-status alert alert-success"
+        : "suggested-allocation-status alert alert-warning";
+
+    status.textContent = plan.isComplete
+        ? "Complete allocation found. Review every room before confirming."
+        : "Incomplete allocation. Some students could not be placed. Confirmation is disabled.";
+
+    // --------------------------------------
+    // SUMMARY
+    // --------------------------------------
+
+    summary.style.display = "block";
+
+    summary.innerHTML = `
+
+        <div class="alert alert-light border mt-4">
+
+            <div class="row text-center g-3">
+
+                <div class="col-md-3">
+                    <h4>${plan.totalStudents}</h4>
+                    <small>Total Students</small>
+                </div>
+
+                <div class="col-md-3">
+                    <h4>${plan.totalCapacity}</h4>
+                    <small>Physical Capacity</small>
+                </div>
+
+                <div class="col-md-3">
+                    <h4>${plan.allocatedCount}</h4>
+                    <small>Allocated Students</small>
+                </div>
+
+                <div class="col-md-3">
+                    <h4>${plan.unallocatedCount}</h4>
+                    <small>Unallocated Students</small>
+                </div>
+
+            </div>
+
+        </div>
+
+    `;
+
+    // --------------------------------------
+    // ROOM-WISE DETAILS
+    // --------------------------------------
+
+    roomsContainer.style.display = "block";
+
+    roomsContainer.innerHTML = `
+
+        <h4 class="mt-4 mb-3">
+            Room-wise Suggested Plan
+        </h4>
+
+        <div class="table-responsive">
+
+            <table class="table table-bordered table-hover">
+
+                <thead class="table-light">
+
+                    <tr>
+                        <th>Room</th>
+                        <th>Capacity</th>
+                        <th>Allocated</th>
+                        <th>Empty Seats</th>
+                    </tr>
+
+                </thead>
+
+                <tbody>
+
+                    ${plan.roomPlans.map((room, index) => `
+
+                        <tr>
+                            <td>
+                                ${escapeSuggestedHtml(room.roomNumber)}
+                            </td>
+
+                            <td>${room.capacity}</td>
+
+                            <td>
+                                <strong>${room.allocated}</strong>
+                            </td>
+
+                            <td>${room.emptySeats}</td>
+                        </tr>
+
+                        <tr>
+                            <td colspan="4">
+
+                                <details>
+
+                                    <summary>
+                                        Inspect Room ${escapeSuggestedHtml(room.roomNumber)}
+                                    </summary>
+
+                                    <div class="mt-3">
+
+                                        ${renderSuggestedRoomDetails(room, index)}
+
+                                    </div>
+
+                                </details>
+
+                            </td>
+                        </tr>
+
+                    `).join("")}
+
+                </tbody>
+
+            </table>
+
+        </div>
+
+    `;
+
+    // --------------------------------------
+    // UNALLOCATED STUDENTS
+    // --------------------------------------
+
+    unallocatedContainer.style.display = "block";
+
+    if (plan.unallocatedStudents.length) {
+
+        unallocatedContainer.innerHTML = `
+
+            <div class="alert alert-danger mt-4">
+
+                <h5>
+                    Unallocated Students:
+                    ${plan.unallocatedStudents.length}
+                </h5>
+
+                <div class="table-responsive">
+
+                    <table class="table table-sm">
+
+                        <thead>
+                            <tr>
+                                <th>Register Number</th>
+                                <th>Name</th>
+                                <th>Department</th>
+                            </tr>
+                        </thead>
+
+                        <tbody>
+
+                            ${plan.unallocatedStudents.map(student => `
+
+                                <tr>
+
+                                    <td>
+                                        ${escapeSuggestedHtml(getRegisterNumber(student))}
+                                    </td>
+
+                                    <td>
+                                        ${escapeSuggestedHtml(student.name)}
+                                    </td>
+
+                                    <td>
+                                        ${escapeSuggestedHtml(student.department)}
+                                    </td>
+
+                                </tr>
+
+                            `).join("")}
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </div>
+
+        `;
+
+    } else {
+
+        unallocatedContainer.innerHTML = `
+            <div class="alert alert-success mt-3">
+                All students have been assigned to physical seats.
+            </div>
+        `;
+
+    }
+
+    // --------------------------------------
+    // CONFIRMATION CONTROL
+    // --------------------------------------
+
+    confirmContainer.style.display = "block";
+
+    confirmButton.disabled = !plan.isComplete;
+
+}
+
+
+// ==========================================
+// RENDER ONE ROOM'S DETAILED PLAN
+// ==========================================
+
+function renderSuggestedRoomDetails(room, roomIndex) {
+
+    if (!room.benches.length) {
+
+        return `
+            <p class="text-muted">
+                No students allocated to this room.
+            </p>
+        `;
+
+    }
+
+    const cohortGroups = new Map();
+
+    room.allocations.forEach(allocation => {
+
+        const student = allocation.student;
+
+        const cohortKey = [
+
+            normalizeDepartment(student.department),
+
+            student.semester,
+
+            getStudentBatchId(student),
+
+            getStudentPaperKey(student)
+
+        ].join(" | ");
+
+        if (!cohortGroups.has(cohortKey)) {
+            cohortGroups.set(cohortKey, []);
+        }
+
+        cohortGroups.get(cohortKey).push(
+            allocation.registerNumber
+        );
+
+    });
+
+    const cohortHtml = [...cohortGroups.entries()]
+        .map(([cohort, registers]) => `
+
+            <tr>
+
+                <td>${escapeSuggestedHtml(cohort)}</td>
+
+                <td>${registers.length}</td>
+
+                <td>
+                    ${escapeSuggestedHtml(
+                        getSuggestedRegisterRanges(registers)
+                    )}
+                </td>
+
+            </tr>
+
+        `).join("");
+
+    const benchHtml = room.benches.map(bench => `
+
+        <div class="border rounded p-3 mb-3">
+
+            <h6>
+                Column ${escapeSuggestedHtml(bench.column)}
+                — Bench ${bench.bench}
+            </h6>
+
+            <p class="text-muted mb-2">
+                ${bench.allocated} / ${bench.capacity} seats occupied
+            </p>
+
+            <div class="table-responsive">
+
+                <table class="table table-sm table-bordered">
+
+                    <thead>
+                        <tr>
+                            <th>Seat</th>
+                            <th>Register No</th>
+                            <th>Name</th>
+                            <th>Department</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+
+                        ${bench.students.map(allocation => `
+
+                            <tr>
+
+                                <td>
+                                    ${escapeSuggestedHtml(allocation.seat)}
+                                </td>
+
+                                <td>
+                                    ${escapeSuggestedHtml(allocation.registerNumber)}
+                                </td>
+
+                                <td>
+                                    ${escapeSuggestedHtml(allocation.name)}
+                                </td>
+
+                                <td>
+                                    ${escapeSuggestedHtml(allocation.department)}
+                                </td>
+
+                            </tr>
+
+                        `).join("")}
+
+                    </tbody>
+
+                </table>
+
+            </div>
+
+        </div>
+
+    `).join("");
+
+    return `
+
+        <h6>Cohort-wise Allocation</h6>
+
+        <div class="table-responsive mb-4">
+
+            <table class="table table-sm table-bordered">
+
+                <thead>
+                    <tr>
+                        <th>Cohort</th>
+                        <th>Students</th>
+                        <th>Register Numbers</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    ${cohortHtml}
+                </tbody>
+
+            </table>
+
+        </div>
+
+        <h6>Physical Bench Arrangement</h6>
+
+        ${benchHtml}
+
+    `;
+
+}
+
+// ==========================================
+// GENERATE SUGGESTED ALLOCATION
+// ==========================================
+
+function generateSuggestedAllocation() {
+
+    const button =
+        document.getElementById(
+            "generateSuggestedBtn"
+        );
+
+    try {
+
+        if (!selectedExam) {
+            showAlert(
+                "Select Examination",
+                "Please select an examination first.",
+                "warning"
+            );
+
+            return;
+        }
+
+        if (
+            Object.keys(
+                roomAllocationState.confirmedByRoom
+            ).length > 0
+        ) {
+
+            showAlert(
+                "Existing Allocations Found",
+                "Please clear the existing confirmed room allocations before generating a complete suggested plan.",
+                "warning"
+            );
+
+            return;
+
+        }
+
+        button.disabled = true;
+
+        button.textContent =
+            "Calculating Suggested Allocation...";
+
+        suggestedAllocationPlan = null;
+
+        suggestedAllocationConfirmed = false;
+
+        const plan =
+            buildSuggestedAllocationPlan();
+
+        suggestedAllocationPlan = plan;
+
+        renderSuggestedAllocation(plan);
+
+        console.log(
+            "Suggested Allocation Result:",
+            plan
+        );
+
+        if (!plan.isComplete) {
+
+            console.warn(
+                "Suggested allocation is incomplete.",
+                plan.unallocatedStudents
+            );
+
+        }
+
+    } catch (error) {
+
+        console.error(
+            "Suggested Allocation Error:",
+            error
+        );
+
+        showAlert(
+            "Allocation Calculation Failed",
+            error.message ||
+                "Unable to calculate suggested allocation.",
+            "error"
+        );
+
+    } finally {
+
+        button.disabled = false;
+
+        button.textContent =
+            "✨ Generate Suggested Allocation";
+
+    }
+
+}
+
+function buildRoomSpecificBenchPlan(roomId) {
+
+    const room = rooms.find(item =>
+        String(item._id || item.id) === String(roomId)
+    );
+
+    if (!room) {
+        return {
+            success: false,
+            reason: "Selected room was not found."
+        };
+    }
+
+    const eligibleStudents =
+        getRoomEligibleRemainingStudents(roomId);
+
+    console.log("========== ROOM ALLOCATION DIAGNOSTIC ==========");
+
+console.log("Eligible students:", eligibleStudents.length);
+
+console.table(
+    [...eligibleStudents.reduce((map, student) => {
+
+        const key = [
+            student.department,
+            student.semester,
+            getStudentBatchId(student),
+            getStudentPaperKey(student)
+        ].join(" | ");
+
+        map.set(key, (map.get(key) || 0) + 1);
+
+        return map;
+
+    }, new Map())].map(([cohort, count]) => ({
+        cohort,
+        count
+    }))
+);
+
+console.log("Room:", room);
+console.log("================================================");
+
+    if (!eligibleStudents.length) {
+        return {
+            success: false,
+            reason: "No remaining students are eligible for this room."
+        };
+    }
+
+    const physicalSeats = createRoomSeats(room);
+
+    if (!physicalSeats.length) {
+        return {
+            success: false,
+            reason: "This room has no valid physical seats."
+        };
+    }
+
+    // Group physical seats by their actual bench.
+    const physicalBenches = new Map();
+
+    physicalSeats.forEach(seat => {
+
+        const benchKey =
+            `${seat.column}|${seat.bench}`;
+
+        if (!physicalBenches.has(benchKey)) {
+            physicalBenches.set(benchKey, []);
+        }
+
+        physicalBenches.get(benchKey).push(seat);
+
+    });
+
+    // Run the room-wide optimizer.
+    const optimizedPlan =
+        optimizeRoomBenchAllocation(
+            eligibleStudents,
+            physicalBenches
+        );
+
+    const plannedBenches =
+        optimizedPlan.benches;
+
+    const unallocatedStudents =
+        optimizedPlan.remaining.map(item => item.student);
+
+    if (!plannedBenches.length) {
+        return {
+            success: false,
+            reason:
+                "No students could be placed in this room without violating bench rules.",
+            unallocatedStudents
+        };
+    }
+
+    return {
+
+        success: true,
+
+        roomId: String(roomId),
+
+        roomNumber: room.roomNumber,
+
+        plannedBenches,
+
+        studentCount: plannedBenches.reduce(
+            (total, bench) =>
+                total + bench.students.length,
+            0
+        ),
+
+        benchCount: plannedBenches.length,
+
+        unallocatedCount: unallocatedStudents.length,
+
+        unallocatedStudents,
+
+        allocations: plannedBenches.flatMap(bench =>
+
+            bench.students.map((student, index) => ({
+
+                registerNumber: getRegisterNumber(student),
+
+                name: student.name,
+
+                department: student.department,
+
+                semester: student.semester,
+
+                roomId: String(roomId),
+
+                roomNumber: room.roomNumber,
+
+                column: bench.seats[index].column,
+
+                bench: bench.seats[index].bench,
+
+                seat: bench.seats[index].seat
+
+            }))
+
+        )
+
+    };
+
+}
+
+function findBenchForRoomSlot(slot) {
+
+    const slotCapacity =
+        Number(slot.capacity) || 0;
+
+    const roomId =
+        String(slot.roomId);
+
+    for (
+        let i = 0;
+        i < remainingBenchGroups.length;
+        i++
+    ) {
+
+        const group =
+            remainingBenchGroups[i];
+
+        if (
+            group.students.length >
+            slotCapacity
+        ) {
+            continue;
+        }
+
+        const allCohortsAllowed =
+            group.students.every(
+                student =>
+                    isCohortAllowedInRoom(
+                        student,
+                        roomId
+                    )
+            );
+
+        if (!allCohortsAllowed) {
+            continue;
+        }
+
+        return remainingBenchGroups.splice(
+            i,
+            1
+        )[0];
+
+    }
+
+    return null;
+
+}
 /* ==========================================
    GENERATE SEATING
 ========================================== */
 
-async function generateSeating() {
+async function generateSeating(previewOnly = false) {
+
+    const previousSeating = [...seating];
 
     /* --------------------------------------
        VALIDATION
@@ -2950,6 +6766,82 @@ async function generateSeating() {
         return;
 
     }
+
+    /* --------------------------------------
+   VERIFY CONFIRMED ROOM ALLOCATIONS
+-------------------------------------- */
+
+const confirmedAllocations =
+    getAllConfirmedRoomAllocations();
+
+const expectedRegisters = new Set(
+    students.map(student =>
+        String(getRegisterNumber(student) || "")
+            .trim()
+            .toUpperCase()
+    ).filter(Boolean)
+);
+
+const confirmedMap = new Map();
+let invalidRoomAllocation = false;
+
+confirmedAllocations.forEach(item => {
+
+    const registerNumber =
+        String(item.registerNumber || "")
+            .trim()
+            .toUpperCase();
+
+    const roomId =
+        String(item.roomId || "");
+
+    const roomExists = rooms.some(room =>
+        String(room._id || room.id) === roomId
+    );
+
+    if (
+        !registerNumber ||
+        !expectedRegisters.has(registerNumber) ||
+        !roomExists ||
+        confirmedMap.has(registerNumber)
+    ) {
+        invalidRoomAllocation = true;
+        return;
+    }
+
+    confirmedMap.set(registerNumber, roomId);
+
+});
+
+const missingRegisters = [...expectedRegisters].filter(
+    registerNumber => !confirmedMap.has(registerNumber)
+);
+
+if (
+    invalidRoomAllocation ||
+    missingRegisters.length > 0 ||
+    confirmedMap.size !== expectedRegisters.size
+) {
+
+    await showAlert(
+        "Room Allocations Incomplete",
+        `${missingRegisters.length} student(s) still need confirmed room allocations. Please complete and confirm the room plans before generating final seating.`,
+        "warning"
+    );
+
+    console.warn("Confirmed room allocation verification:", {
+        expectedStudents: expectedRegisters.size,
+        confirmedStudents: confirmedMap.size,
+        missingRegisters,
+        invalidRoomAllocation
+    });
+
+    return;
+
+}
+
+// Store the verified mapping for the generator.
+confirmedRoomByRegister = confirmedMap;
 
 
     /* --------------------------------------
@@ -3172,6 +7064,38 @@ function getLocalStudentGroupKey(student) {
 
 
 /* =========================================================
+   ROOM BLOCK KEY
+=========================================================
+
+   Seating rules use Department + Batch + Paper.
+   Room placement uses Department + Batch only.
+
+   This keeps one class in sensible room blocks while
+   still allowing different papers to be mixed on benches.
+========================================================= */
+
+function getRoomBlockKey(student) {
+
+    const department =
+        normalizeDepartment(
+            student?.department
+        ) ||
+        "UNKNOWN_DEPARTMENT";
+
+    const batch =
+        getStudentBatchId(
+            student
+        ) ||
+        "UNKNOWN_BATCH";
+
+    return [
+        department,
+        batch
+    ].join("|");
+}
+
+
+/* =========================================================
    CREATE ALL PHYSICAL BENCH SLOTS
 =========================================================
 
@@ -3211,8 +7135,7 @@ rooms.forEach(
 
 
         if (
-            studentsPerBench !== 2 &&
-            studentsPerBench !== 3
+            studentsPerBench <= 0
         ) {
 
             return;
@@ -3420,263 +7343,11 @@ function createWorkingPool() {
    stranded at the end.
 ========================================================= */
 
-function chooseSeedStudent(
-    pool
-) {
-
-    if (
-        !pool.length
-    ) {
-
-        return null;
-
-    }
-
-
-    const groupCounts =
-        new Map();
-
-
-    pool.forEach(
-        item => {
-
-            const count =
-                groupCounts.get(
-                    item.groupKey
-                ) || 0;
-
-
-            groupCounts.set(
-                item.groupKey,
-                count + 1
-            );
-
-        }
-    );
-
-
-    const sorted =
-        [...pool].sort(
-            (
-                a,
-                b
-            ) => {
-
-                const countA =
-                    groupCounts.get(
-                        a.groupKey
-                    ) || 0;
-
-
-                const countB =
-                    groupCounts.get(
-                        b.groupKey
-                    ) || 0;
-
-
-                /*
-                   Larger groups first.
-                */
-
-                if (
-                    countA !==
-                    countB
-                ) {
-
-                    return (
-                        countB -
-                        countA
-                    );
-
-                }
-
-
-                /*
-                   Then natural register order.
-                */
-
-                return compareRegisterNumbers(
-                    a.student,
-                    b.student
-                );
-
-            }
-        );
-
-
-    /*
-       Take from the first few students
-       of the largest group.
-
-       Small randomness prevents the exact
-       same failed arrangement every time.
-    */
-
-    const topCount =
-        Math.min(
-            5,
-            sorted.length
-        );
-
-
-    return sorted[
-        Math.floor(
-            Math.random() *
-            topCount
-        )
-    ];
-
-}
 
 
 /* =========================================================
    FIND COMPATIBLE STUDENT
 ========================================================= */
-
-function chooseCompatibleStudent(
-    currentBench,
-    pool,
-    excludedKeys
-) {
-
-    const candidates = [];
-
-
-    for (
-        const item
-        of pool
-    ) {
-
-        if (
-            excludedKeys.has(
-                item.student
-            )
-        ) {
-
-            continue;
-
-        }
-
-
-        if (
-            canShareBench(
-                currentBench,
-                item.student
-            )
-        ) {
-
-            candidates.push(
-                item
-            );
-
-        }
-
-    }
-
-
-    if (
-        !candidates.length
-    ) {
-
-        return null;
-
-    }
-
-
-    /*
-       Count how many students remain
-       from each group.
-    */
-
-    const groupCounts =
-        new Map();
-
-
-    pool.forEach(
-        item => {
-
-            const count =
-                groupCounts.get(
-                    item.groupKey
-                ) || 0;
-
-
-            groupCounts.set(
-                item.groupKey,
-                count + 1
-            );
-
-        }
-    );
-
-
-    candidates.sort(
-        (
-            a,
-            b
-        ) => {
-
-            const countA =
-                groupCounts.get(
-                    a.groupKey
-                ) || 0;
-
-
-            const countB =
-                groupCounts.get(
-                    b.groupKey
-                ) || 0;
-
-
-            /*
-               Prefer larger groups.
-
-               This helps keep class ranges
-               together later.
-            */
-
-            if (
-                countA !==
-                countB
-            ) {
-
-                return (
-                    countB -
-                    countA
-                );
-
-            }
-
-
-            return compareRegisterNumbers(
-                a.student,
-                b.student
-            );
-
-        }
-    );
-
-
-    /*
-       Pick from the top compatible candidates.
-    */
-
-    const topCount =
-        Math.min(
-            5,
-            candidates.length
-        );
-
-
-    return candidates[
-        Math.floor(
-            Math.random() *
-            topCount
-        )
-    ];
-
-}
-
 
 /* =========================================================
    BUILD ONE COMPLETE VALID BENCH
@@ -3806,25 +7477,7 @@ function createValidBench(
    REMOVE STUDENTS FROM POOL
 ========================================================= */
 
-function removeBenchStudents(
-    pool,
-    benchStudents
-) {
 
-    const used =
-        new Set(
-            benchStudents
-        );
-
-
-    return pool.filter(
-        item =>
-            !used.has(
-                item.student
-            )
-    );
-
-}
 
 /* =========================================================
    GLOBAL VALID SEATING GENERATION
@@ -3935,28 +7588,52 @@ function canGroupJoinBench(
 ) {
 
     const candidate =
-        getGroupHead(
-            candidateGroup
-        );
+        getGroupHead(candidateGroup);
 
     if (!candidate) {
-
         return false;
-
     }
 
+    // Get the confirmed room of a student.
+    const getConfirmedRoom = student => {
+
+        const registerNumber =
+            String(getRegisterNumber(student) || "")
+                .trim()
+                .toUpperCase();
+
+        if (!registerNumber) {
+            return null;
+        }
+
+        return confirmedRoomByRegister.get(registerNumber) || null;
+    };
+
+    const candidateRoom =
+        getConfirmedRoom(candidate);
+
+    // Every student must have a confirmed room.
+    if (!candidateRoom) {
+        return false;
+    }
 
     const currentStudents =
         selectedGroups
-            .map(
-                group =>
-                    getGroupHead(
-                        group
-                    )
-            )
+            .map(group => getGroupHead(group))
             .filter(Boolean);
 
+    // Never combine students confirmed for different rooms.
+    const sameRoom =
+        currentStudents.every(student =>
+            String(getConfirmedRoom(student)) ===
+            String(candidateRoom)
+        );
 
+    if (!sameRoom) {
+        return false;
+    }
+
+    // Preserve the existing bench compatibility rules.
     return canShareBench(
         currentStudents,
         candidate
@@ -3964,83 +7641,159 @@ function canGroupJoinBench(
 
 }
 
-
 /* =========================================================
    FIND COMPATIBLE GROUP COMBINATION
 ========================================================= */
 
 function findCompatibleGroupCombination(
     queues,
-    capacity
+    capacity,
+    preferredRoomBlockKey = "",
+    roomBlockOrder = [],
+    roomBlockIndex = 0
 ) {
 
     const activeGroups =
         queues.filter(
             group =>
-                getGroupRemaining(
-                    group
-                ) > 0
+                getGroupRemaining(group) > 0
         );
 
 
     if (
-        activeGroups.length <
-        capacity
+        activeGroups.length < capacity
     ) {
-
         return null;
-
     }
 
 
-    /*
-       Larger groups first.
+    const getGroupRoomBlock =
+        group => {
 
-       This keeps large classes moving
-       continuously instead of leaving
-       scattered leftovers.
+            const head =
+                getGroupHead(group);
+
+            if (!head) {
+                return "";
+            }
+
+            return getRoomBlockKey(head);
+        };
+
+
+    /*
+       =====================================================
+       FUTURE CLASS PROTECTION
+       =====================================================
+
+       Classes after the current class in the dynamic
+       room-block order are protected.
+
+       Example:
+
+       BBA.TTM
+       BCOM.CP
+       BCOM.CA
+       BBA.AVH
+       BA.ENG
+       BCA
+
+       While processing BCOM.CA, BCA should NOT be used
+       as a convenient filler when another valid student
+       is available.
     */
 
-    const seedGroups =
-        [...activeGroups]
-            .sort(
-                (
-                    a,
-                    b
-                ) => {
-
-                    const countDifference =
-                        getGroupRemaining(b) -
-                        getGroupRemaining(a);
-
-                    if (
-                        countDifference !== 0
-                    ) {
-
-                        return countDifference;
-
-                    }
+    const futureRoomBlocks =
+        new Set(
+            roomBlockOrder.slice(
+                roomBlockIndex + 1
+            )
+        );
 
 
-                    return compareRegisterNumbers(
-                        getGroupHead(a),
-                        getGroupHead(b)
-                    );
+    const preferredGroups =
+        preferredRoomBlockKey
+            ? activeGroups.filter(
+                  group =>
+                      getGroupRoomBlock(group) ===
+                      preferredRoomBlockKey
+              )
+            : [];
 
-                }
-            );
+
+    const nonPreferredGroups =
+        activeGroups.filter(
+            group =>
+                !preferredRoomBlockKey ||
+                getGroupRoomBlock(group) !==
+                    preferredRoomBlockKey
+        );
 
 
     /*
-       Try the largest groups first.
+       =====================================================
+       SEED ORDER
+       =====================================================
 
-       If one combination gets stuck,
-       try another group.
+       Always try the current class first.
+    */
+
+    const seedGroups = [
+        ...preferredGroups,
+        ...nonPreferredGroups
+    ].sort(
+        (a, b) => {
+
+            const aPreferred =
+                preferredRoomBlockKey &&
+                getGroupRoomBlock(a) ===
+                    preferredRoomBlockKey;
+
+            const bPreferred =
+                preferredRoomBlockKey &&
+                getGroupRoomBlock(b) ===
+                    preferredRoomBlockKey;
+
+
+            if (
+                aPreferred !==
+                bPreferred
+            ) {
+                return aPreferred
+                    ? -1
+                    : 1;
+            }
+
+
+            const remainingDifference =
+                getGroupRemaining(b) -
+                getGroupRemaining(a);
+
+
+            if (
+                remainingDifference !== 0
+            ) {
+                return remainingDifference;
+            }
+
+
+            return compareRegisterNumbers(
+                getGroupHead(a),
+                getGroupHead(b)
+            );
+        }
+    );
+
+
+    /*
+       =====================================================
+       TRY CURRENT CLASS FIRST
+       =====================================================
     */
 
     const maxSeeds =
         Math.min(
-            20,
+            30,
             seedGroups.length
         );
 
@@ -4052,9 +7805,21 @@ function findCompatibleGroupCombination(
     ) {
 
         const seed =
-            seedGroups[
-                seedIndex
-            ];
+            seedGroups[seedIndex];
+
+
+        /*
+           If the current room-block class has students,
+           don't switch to another class as the seed.
+        */
+
+        if (
+            preferredRoomBlockKey &&
+            preferredGroups.length > 0 &&
+            seedIndex >= preferredGroups.length
+        ) {
+            break;
+        }
 
 
         const selected = [
@@ -4063,11 +7828,9 @@ function findCompatibleGroupCombination(
 
 
         /*
-           Recursive search.
-
-           This is important because a simple
-           greedy choice can create an impossible
-           final group.
+           =================================================
+           RECURSIVE SEARCH
+           =================================================
         */
 
         function searchCombination() {
@@ -4076,96 +7839,186 @@ function findCompatibleGroupCombination(
                 selected.length ===
                 capacity
             ) {
-
                 return [
                     ...selected
                 ];
-
             }
 
 
-            const candidates =
-                activeGroups
-                    .filter(
-                        group =>
-                            !selected.includes(
-                                group
-                            ) &&
-                            canGroupJoinBench(
-                                selected,
-                                group
-                            )
-                    )
-                    .sort(
-                        (
-                            a,
-                            b
-                        ) => {
-
-                            const remainingDifference =
-                                getGroupRemaining(b) -
-                                getGroupRemaining(a);
-
-                            if (
-                                remainingDifference !== 0
-                            ) {
-
-                                return remainingDifference;
-
-                            }
-
-
-                            return compareRegisterNumbers(
-                                getGroupHead(a),
-                                getGroupHead(b)
-                            );
-
-                        }
-                    );
+            let candidates =
+                activeGroups.filter(
+                    group =>
+                        !selected.includes(group) &&
+                        canGroupJoinBench(
+                            selected,
+                            group
+                        )
+                );
 
 
             /*
-               Small random variation.
+               =================================================
+               STRONG FUTURE CLASS PROTECTION
+               =================================================
 
-               This allows another global attempt
-               to produce a different valid pattern.
+               If we are currently processing a class and
+               there is ANY compatible student from a
+               current/previous class, future classes are
+               completely removed from the candidate list.
+
+               This is what prevents BCA from becoming the
+               "easy filler" everywhere.
             */
 
             if (
-                candidates.length > 1
+                preferredRoomBlockKey &&
+                futureRoomBlocks.size > 0
             ) {
 
-                const top =
-                    Math.min(
-                        5,
-                        candidates.length
+                const safeCandidates =
+                    candidates.filter(
+                        group =>
+                            !futureRoomBlocks.has(
+                                getGroupRoomBlock(group)
+                            )
                     );
 
 
-                const firstCandidates =
-                    candidates.slice(
-                        0,
-                        top
-                    );
-
-
-                firstCandidates.sort(
-                    () =>
-                        Math.random() - 0.5
-                );
-
-
-                candidates.splice(
-                    0,
-                    top,
-                    ...firstCandidates
-                );
-
+                if (
+                    safeCandidates.length > 0
+                ) {
+                    candidates =
+                        safeCandidates;
+                }
             }
 
 
             /*
-               Try candidates one by one.
+               =================================================
+               CURRENT CLASS PREFERENCE
+               =================================================
+            */
+
+            const anchorKey =
+                preferredRoomBlockKey ||
+                getGroupRoomBlock(seed);
+
+
+            candidates.sort(
+    (a, b) => {
+
+        /*
+           =================================================
+           SMALL-PAPER AVOIDANCE
+
+           1 student  = STRICTLY avoid if another valid
+                        candidate exists.
+
+           2 students = strongly avoid.
+
+           3 students = mildly avoid.
+
+           4+         = normal.
+           =================================================
+        */
+
+        const getSmallPaperPenalty =
+            group => {
+
+                const strength =
+                    Number(
+                        group.students.length
+                    ) || 0;
+
+                if (strength === 1) {
+                    return 1000000;
+                }
+
+                if (strength === 2) {
+                    return 10000;
+                }
+
+                if (strength === 3) {
+                    return 100;
+                }
+
+                return 0;
+            };
+
+
+        const aPenalty =
+            getSmallPaperPenalty(a);
+
+        const bPenalty =
+            getSmallPaperPenalty(b);
+
+
+        /*
+           Prefer larger-paper candidates.
+
+           The penalty is ONLY a priority.
+           It does NOT make the candidate invalid.
+        */
+
+        if (
+            aPenalty !==
+            bPenalty
+        ) {
+            return (
+                aPenalty -
+                bPenalty
+            );
+        }
+
+
+        /*
+           Keep the existing
+           current-class preference.
+        */
+
+        const aSameBlock =
+            getGroupRoomBlock(a) ===
+            anchorKey;
+
+        const bSameBlock =
+            getGroupRoomBlock(b) ===
+            anchorKey;
+
+        if (
+            aSameBlock !==
+            bSameBlock
+        ) {
+            return aSameBlock
+                ? -1
+                : 1;
+        }
+
+
+        /*
+           Larger remaining groups first.
+        */
+
+        const remainingDifference =
+            getGroupRemaining(b) -
+            getGroupRemaining(a);
+
+        if (
+            remainingDifference !== 0
+        ) {
+            return remainingDifference;
+        }
+
+
+        return compareRegisterNumbers(
+            getGroupHead(a),
+            getGroupHead(b)
+        );
+    }
+);
+            /*
+               =================================================
+               TRY EACH CANDIDATE
+               =================================================
             */
 
             for (
@@ -4183,19 +8036,15 @@ function findCompatibleGroupCombination(
 
 
                 if (result) {
-
                     return result;
-
                 }
 
 
                 selected.pop();
-
             }
 
 
             return null;
-
         }
 
 
@@ -4204,155 +8053,61 @@ function findCompatibleGroupCombination(
 
 
         if (result) {
-
             return result;
-
         }
-
     }
 
 
     return null;
-
 }
-
 
 /* =========================================================
    BUILD CAPACITY PLAN
 =========================================================
 
-   Example:
+   The number of students per bench is NEVER fixed
+   in SmartSeat. It comes from each room's configuration.
 
-   632 students
-   633 physical seats
-
-   becomes:
-
-   210 benches × 3 students
-   1 bench × 2 students
-
-   This avoids creating unnecessary
-   one-student leftovers.
-
+   A physical bench may be filled completely or partially.
+   Example: a 3-seat bench may hold 3, 2, or 1 student.
 ========================================================= */
 
 function buildBenchCapacityPlan() {
 
-    const threeSeatCount =
-        physicalBenchSlots.filter(
-            slot =>
-                slot.capacity === 3
-        ).length;
-
-
-    const twoSeatCount =
-        physicalBenchSlots.filter(
-            slot =>
-                slot.capacity === 2
-        ).length;
-
-
-    const totalStudents =
+    let remaining =
         students.length;
 
+    if (remaining <= 0) {
+        return [];
+    }
 
-    /*
-       Try the maximum possible number
-       of full 3-student benches first.
-    */
+    const capacities =
+        physicalBenchSlots
+            .map(slot => Number(slot.capacity) || 0)
+            .filter(capacity => capacity > 0)
+            .sort((a, b) => b - a);
 
-    for (
-        let fullThreeBenches =
-            Math.min(
-                threeSeatCount,
-                Math.floor(
-                    totalStudents / 3
-                )
-            );
+    const plan = [];
 
-        fullThreeBenches >= 0;
+    for (const capacity of capacities) {
 
-        fullThreeBenches--
-    ) {
-
-        const remainingAfterThree =
-            totalStudents -
-            (
-                fullThreeBenches * 3
-            );
-
-
-        /*
-           Remaining students can occupy
-           2-student benches.
-
-           A 2-student group can also use
-           a 3-seat physical bench.
-        */
-
-        const remainingPhysicalSlots =
-            (
-                threeSeatCount -
-                fullThreeBenches
-            ) +
-            twoSeatCount;
-
-
-        const maxTwoBenches =
-            Math.min(
-                Math.floor(
-                    remainingAfterThree / 2
-                ),
-                remainingPhysicalSlots
-            );
-
-
-        for (
-            let twoBenches =
-                maxTwoBenches;
-
-            twoBenches >= 0;
-
-            twoBenches--
-        ) {
-
-            const remaining =
-                remainingAfterThree -
-                (
-                    twoBenches * 2
-                );
-
-
-            /*
-               No leftover.
-            */
-
-            if (
-                remaining === 0
-            ) {
-
-                return [
-                    ...Array(
-                        fullThreeBenches
-                    ).fill(3),
-
-                    ...Array(
-                        twoBenches
-                    ).fill(2)
-                ];
-
-            }
-
+        if (remaining <= 0) {
+            break;
         }
 
+        const studentsOnBench =
+            Math.min(capacity, remaining);
+
+        plan.push(studentsOnBench);
+        remaining -= studentsOnBench;
 
     }
 
-
-    return null;
+    return remaining === 0
+        ? plan
+        : null;
 
 }
-
 
 /* =========================================================
    FIND PHYSICAL SLOT FOR BENCH
@@ -4415,7 +8170,6 @@ function findPhysicalSlotForCapacity(
     return null;
 
 }
-
 
 /* =========================================================
    GLOBAL GENERATION
@@ -4486,13 +8240,91 @@ for (
     }
 
 
-    const queues =
-        createGroupQueues();
+const queues =
+    createGroupQueues();
 
 
-    const generatedBenches =
-        [];
+/* =========================================================
+   BUILD DYNAMIC CLASS / ROOM-BLOCK ORDER
+========================================================= */
 
+const roomBlockCounts =
+    new Map();
+
+
+students.forEach(
+    student => {
+
+        const key =
+            getRoomBlockKey(
+                student
+            );
+
+        roomBlockCounts.set(
+            key,
+            (
+                roomBlockCounts.get(
+                    key
+                ) || 0
+            ) + 1
+        );
+
+    }
+);
+
+
+const roomBlockOrder =
+    [
+        ...roomBlockCounts.entries()
+    ]
+    .sort(
+        (
+            a,
+            b
+        ) => {
+
+            /*
+               Larger classes first.
+
+               This is dynamic.
+               Nothing is hard-coded.
+            */
+
+            if (
+                b[1] !==
+                a[1]
+            ) {
+
+                return (
+                    b[1] -
+                    a[1]
+                );
+
+            }
+
+
+            return String(
+                a[0]
+            ).localeCompare(
+                String(
+                    b[0]
+                )
+            );
+
+        }
+    )
+    .map(
+        entry =>
+            entry[0]
+    );
+
+
+let roomBlockIndex =
+    0;
+
+
+const generatedBenches =
+    [];
 
     let failed =
         false;
@@ -4511,31 +8343,122 @@ for (
        is preserved.
     */
 
-    for (
-        const capacity
-        of capacityPlan
+   
+for (
+    const capacity
+    of capacityPlan
+) {
+
+    if (
+        queues.every(
+            group =>
+                getGroupRemaining(
+                    group
+                ) === 0
+        )
     ) {
 
-        if (
-            queues.every(
-                group =>
+        break;
+
+    }
+
+
+    /*
+       =====================================================
+       FIND CURRENT CLASS
+       =====================================================
+
+       We finish one Department + Batch block
+       as much as possible before moving to
+       the next class.
+    */
+
+    function getRemainingForRoomBlock(
+        roomBlockKey
+    ) {
+
+        return queues.reduce(
+            (
+                total,
+                group
+            ) => {
+
+                const head =
+                    getGroupHead(
+                        group
+                    );
+
+
+                if (!head) {
+                    return total;
+                }
+
+
+                if (
+                    getRoomBlockKey(
+                        head
+                    ) !==
+                    roomBlockKey
+                ) {
+
+                    return total;
+
+                }
+
+
+                return (
+                    total +
                     getGroupRemaining(
                         group
-                    ) === 0
-            )
-        ) {
+                    )
+                );
 
-            break;
+            },
+            0
+        );
 
-        }
+    }
 
 
-        const selectedGroups =
-            findCompatibleGroupCombination(
-                queues,
-                capacity
-            );
+    /*
+       Move to the next class only when
+       the current class has no students left.
+    */
 
+    while (
+        roomBlockIndex <
+            roomBlockOrder.length &&
+        getRemainingForRoomBlock(
+            roomBlockOrder[
+                roomBlockIndex
+            ]
+        ) === 0
+    ) {
+
+        roomBlockIndex++;
+
+    }
+
+
+    const preferredRoomBlockKey =
+        roomBlockOrder[
+            roomBlockIndex
+        ] || "";
+
+
+    /*
+       Build a bench while prioritizing
+       the current Department + Batch.
+    */
+
+    const selectedGroups =
+    findCompatibleGroupCombination(
+        queues,
+        capacity,
+        preferredRoomBlockKey,
+        roomBlockOrder,
+        roomBlockIndex
+    );
 
         if (
             !selectedGroups
@@ -4642,18 +8565,26 @@ for (
            visible class blocks later.
         */
 
-        generatedBenches.push({
+    generatedBenches.push({
+        capacity,
+        students:
+            benchStudents,
 
-            capacity,
+    /*
+       The current room-block class owns
+       this bench for room ordering.
 
-            students:
-                benchStudents,
+       Do NOT use benchStudents[0],
+       because the first student may be
+       a filler from another class.
+    */
 
-            primaryGroup:
-                selectedGroups[0].key
-
-        });
-
+    primaryGroup:
+        preferredRoomBlockKey ||
+        getRoomBlockKey(
+            benchStudents[0]
+        )
+});
     }
 
 
@@ -4834,116 +8765,50 @@ if (
 }
 
 /* =========================================================
-   ARRANGE VALID BENCHES INTO TEACHER-STYLE ROOM BLOCKS
+   ARRANGE VALID BENCHES INTO ROOMS
 ========================================================= */
 
 updateGenerationProgress(
     84,
-    "Arranging valid benches into teacher-style room blocks..."
+    "Arranging valid benches into class-wise room blocks..."
 );
 
 
 /*
    IMPORTANT:
 
-   The benches are ALREADY valid.
+   The benches are already valid.
 
-   We do NOT change the students inside a bench.
+   We DO NOT change the students sitting
+   together on a bench here.
 
-   We only decide WHICH valid bench goes into
-   WHICH room.
-
-   Goal:
-
-   Room 1
-   -------------------------
-   BCOM.CA
-   BCOM.CP
-   BBA.TTM
-
-   Room 2
-   -------------------------
-   BBA.TTM
-   BA.ENG
-   BA.ECO
-
-   etc.
-
-   We try to keep students from the same
-   class/group together instead of scattering
-   them across many rooms.
+   We only decide which room each valid
+   bench should go into.
 */
 
 
 /* =========================================================
-   GET GROUP KEYS FROM A BENCH
+   COUNT STUDENTS IN EACH ROOM GROUP
 ========================================================= */
 
-function getBenchGroupKeys(
-    bench
-) {
-
-    return [
-        ...new Set(
-            bench.students.map(
-                student =>
-                    getLocalStudentGroupKey(
-                        student
-                    )
-            )
-        )
-    ];
-
-}
-
-
-/* =========================================================
-   BENCH REGISTER ORDER
-========================================================= */
-
-function getBenchFirstStudent(
-    bench
-) {
-
-    return [...bench.students]
-        .sort(
-            compareRegisterNumbers
-        )[0];
-
-}
-
-
-/* =========================================================
-   REMAINING BENCHES
-========================================================= */
-
-const remainingRoomBenches =
-    [...successfulBenchGroups];
-
-
-/* =========================================================
-   COUNT HOW MANY BENCHES BELONG TO EACH GROUP
-========================================================= */
-
-const groupBenchCounts =
+const roomGroupCounts =
     new Map();
 
+successfulBenchGroups.forEach(
+    group => {
 
-remainingRoomBenches.forEach(
-    bench => {
+        group.students.forEach(
+            student => {
 
-        const groupKeys =
-            getBenchGroupKeys(
-                bench
-            );
+                const key =
+                    getRoomBlockKey(
+                        student
+                    );
 
-        groupKeys.forEach(
-            key => {
-
-                groupBenchCounts.set(
+                roomGroupCounts.set(
                     key,
                     (
-                        groupBenchCounts.get(
+                        roomGroupCounts.get(
                             key
                         ) || 0
                     ) + 1
@@ -4957,315 +8822,83 @@ remainingRoomBenches.forEach(
 
 
 /* =========================================================
-   UPDATE GROUP COUNTS AFTER USING A BENCH
+   FIND THE MAIN ROOM GROUP OF A BENCH
 ========================================================= */
 
-function removeBenchFromGroupCounts(
-    bench
+function getBenchRoomPriority(
+    group
 ) {
 
-    const groupKeys =
-        getBenchGroupKeys(
-            bench
-        );
+    const benchGroups =
+        new Map();
 
-    groupKeys.forEach(
-        key => {
+    group.students.forEach(
+        student => {
 
-            const current =
-                groupBenchCounts.get(
-                    key
-                ) || 0;
+            const key =
+                getRoomBlockKey(
+                    student
+                );
 
-            groupBenchCounts.set(
+            benchGroups.set(
                 key,
-                Math.max(
-                    0,
-                    current - 1
-                )
+                (
+                    benchGroups.get(
+                        key
+                    ) || 0
+                ) + 1
             );
 
         }
     );
 
-}
+
+    let bestGroup =
+        "";
+
+    let bestCount =
+        -1;
+
+    let bestTotal =
+        -1;
 
 
-/* =========================================================
-   CHOOSE THE FIRST BENCH FOR A ROOM
-========================================================= */
+    benchGroups.forEach(
+        (
+            count,
+            key
+        ) => {
 
-function chooseRoomSeedBench(
-    candidates
-) {
-
-    if (
-        !candidates.length
-    ) {
-
-        return null;
-
-    }
-
-
-    return [...candidates]
-        .sort(
-            (
-                a,
-                b
-            ) => {
-
-                const groupsA =
-                    getBenchGroupKeys(
-                        a
-                    );
-
-                const groupsB =
-                    getBenchGroupKeys(
-                        b
-                    );
-
-
-                const weightA =
-                    groupsA.reduce(
-                        (
-                            total,
-                            key
-                        ) =>
-                            total +
-                            (
-                                groupBenchCounts.get(
-                                    key
-                                ) || 0
-                            ),
-                        0
-                    );
-
-
-                const weightB =
-                    groupsB.reduce(
-                        (
-                            total,
-                            key
-                        ) =>
-                            total +
-                            (
-                                groupBenchCounts.get(
-                                    key
-                                ) || 0
-                            ),
-                        0
-                    );
-
-
-                if (
-                    weightA !==
-                    weightB
-                ) {
-
-                    return (
-                        weightB -
-                        weightA
-                    );
-
-                }
-
-
-                return compareRegisterNumbers(
-                    getBenchFirstStudent(
-                        a
-                    ),
-                    getBenchFirstStudent(
-                        b
-                    )
-                );
-
-            }
-        )[0];
-
-}
-
-
-/* =========================================================
-   CHOOSE NEXT BENCH FOR CURRENT ROOM
-========================================================= */
-
-function chooseBenchForRoom(
-    candidates,
-    slot,
-    roomGroups
-) {
-
-    if (
-        !candidates.length
-    ) {
-
-        return null;
-
-    }
-
-
-    let bestBench =
-        null;
-
-    let bestScore =
-        -Infinity;
-
-
-    candidates.forEach(
-        bench => {
-
-            const groupKeys =
-                getBenchGroupKeys(
-                    bench
-                );
-
-
-            const exactCapacity =
-                bench.students.length ===
-                slot.capacity;
+            const total =
+                roomGroupCounts.get(
+                    key
+                ) || 0;
 
 
             /*
-               How many groups in this bench
-               are already present in this room?
-            */
+               First prefer the group that has
+               more students on this bench.
 
-            const overlap =
-                groupKeys.filter(
-                    key =>
-                        roomGroups.has(
-                            key
-                        )
-                ).length;
-
-
-            /*
-               Penalize introducing a class that
-               has only one remaining bench.
-
-               This is what helps prevent:
-
-               BBA.AVH -> 1
-
-               appearing alone at the end
-               of a room.
-            */
-
-            const newSingletonGroups =
-                groupKeys.filter(
-                    key =>
-                        !roomGroups.has(
-                            key
-                        ) &&
-                        (
-                            groupBenchCounts.get(
-                                key
-                            ) || 0
-                        ) === 1
-                ).length;
-
-
-            /*
-               Prefer groups that still have
-               many benches remaining.
-
-               This keeps their ranges together.
-            */
-
-            const remainingGroupWeight =
-                groupKeys.reduce(
-                    (
-                        total,
-                        key
-                    ) =>
-                        total +
-                        (
-                            groupBenchCounts.get(
-                                key
-                            ) || 0
-                        ),
-                    0
-                );
-
-
-            let score = 0;
-
-
-            /*
-               Strong preference for staying
-               inside the current room's classes.
-            */
-
-            score +=
-                overlap *
-                100000;
-
-
-            /*
-               Keep larger class blocks together.
-            */
-
-            score +=
-                remainingGroupWeight *
-                100;
-
-
-            /*
-               Exact physical capacity is preferred.
+               If tied, prefer the larger
+               overall class.
             */
 
             if (
-                exactCapacity
-            ) {
-
-                score +=
-                    10000;
-
-            }
-
-
-            /*
-               Avoid creating a new one-bench
-               class fragment when possible.
-            */
-
-            score -=
-                newSingletonGroups *
-                50000;
-
-
-            /*
-               Natural register order as tie breaker.
-            */
-
-            const firstStudent =
-                getBenchFirstStudent(
-                    bench
-                );
-
-
-            if (
-                bestBench === null ||
-                score >
-                bestScore ||
+                count > bestCount ||
                 (
-                    score ===
-                    bestScore &&
-                    compareRegisterNumbers(
-                        firstStudent,
-                        getBenchFirstStudent(
-                            bestBench
-                        )
-                    ) < 0
+                    count === bestCount &&
+                    total > bestTotal
                 )
             ) {
 
-                bestBench =
-                    bench;
+                bestGroup =
+                    key;
 
-                bestScore =
-                    score;
+                bestCount =
+                    count;
+
+                bestTotal =
+                    total;
 
             }
 
@@ -5273,126 +8906,723 @@ function chooseBenchForRoom(
     );
 
 
-    return bestBench;
+    return {
+        key: bestGroup,
+        total: bestTotal
+    };
+
+}
+
+/* =========================================================
+   CLASS-AWARE ROOM BLOCK ALLOCATION
+========================================================= */
+
+/*
+   IMPORTANT:
+
+   The benches are already valid.
+
+   We DO NOT change who is sitting together.
+
+   We only decide which room each already-valid
+   bench should occupy.
+
+   GOAL:
+
+   - Keep a class inside the smallest practical
+     number of consecutive rooms.
+   - Give smaller classes priority to finish their
+     room block instead of scattering them.
+   - Continue the same class into the next room
+     until its benches are finished.
+   - Use other valid benches only when the current
+     class cannot fill the next physical slot.
+   - Preserve all existing bench rules.
+*/
+
+
+/* =========================================================
+   KEEP ALL VALID BENCHES AVAILABLE
+========================================================= */
+
+let remainingBenchGroups =
+    [...successfulBenchGroups];
+
+
+/* =========================================================
+   BUILD CLASS STATISTICS
+========================================================= */
+
+const classStatistics =
+    new Map();
+
+
+remainingBenchGroups.forEach(
+    group => {
+
+        const classCounts =
+            new Map();
+
+
+        group.students.forEach(
+            student => {
+
+                const key =
+                    getRoomBlockKey(
+                        student
+                    );
+
+
+                classCounts.set(
+                    key,
+                    (
+                        classCounts.get(key) ||
+                        0
+                    ) + 1
+                );
+
+
+                if (
+                    !classStatistics.has(key)
+                ) {
+
+                    classStatistics.set(
+                        key,
+                        {
+                            students: 0,
+                            benches: 0,
+                            firstRegister: null
+                        }
+                    );
+
+                }
+
+
+                const stats =
+                    classStatistics.get(
+                        key
+                    );
+
+
+                stats.students++;
+
+
+                const register =
+                    getRegisterNumber(
+                        student
+                    );
+
+
+                if (
+                    !stats.firstRegister ||
+                    compareRegisterNumbers(
+                        student,
+                        {
+                            registerNumber:
+                                stats.firstRegister
+                        }
+                    ) < 0
+                ) {
+
+                    stats.firstRegister =
+                        register;
+
+                }
+
+            }
+        );
+
+
+        /*
+           Store how many students from each
+           class are present on this bench.
+        */
+
+        group.__classCounts =
+            classCounts;
+
+    }
+);
+
+
+/* =========================================================
+   COUNT HOW MANY BENCHES EACH CLASS USES
+========================================================= */
+
+remainingBenchGroups.forEach(
+    group => {
+
+        group.__classCounts.forEach(
+            (
+                count,
+                classKey
+            ) => {
+
+                const stats =
+                    classStatistics.get(
+                        classKey
+                    );
+
+
+                if (stats) {
+                    stats.benches++;
+                }
+
+            }
+        );
+
+    }
+);
+
+
+/* =========================================================
+   CLASS ORDER
+
+   Smaller classes are handled first.
+
+   This is intentional:
+
+   Example:
+
+   BCA       25
+   BBA.AVH   34
+   BA.ENG    38
+   BBA.TTM   70
+   BCOM.CA   70
+   BCOM.CP   70
+
+   This prevents BCA from becoming filler
+   throughout the whole examination.
+========================================================= */
+
+const classOrder =
+    [...classStatistics.entries()]
+        .sort(
+            (
+                [keyA, statsA],
+                [keyB, statsB]
+            ) => {
+
+                if (
+                    statsA.students !==
+                    statsB.students
+                ) {
+
+                    return (
+                        statsA.students -
+                        statsB.students
+                    );
+
+                }
+
+
+                return String(
+                    keyA
+                ).localeCompare(
+                    String(
+                        keyB
+                    )
+                );
+
+            }
+        )
+        .map(
+            entry =>
+                entry[0]
+        );
+
+
+/* =========================================================
+   PHYSICAL ROOM ORDER
+========================================================= */
+
+const roomOrderMap =
+    new Map();
+
+
+physicalBenchSlots.forEach(
+    slot => {
+
+        const roomKey =
+            String(
+                slot.roomNumber
+            );
+
+
+        if (
+            !roomOrderMap.has(
+                roomKey
+            )
+        ) {
+
+            roomOrderMap.set(
+                roomKey,
+                []
+            );
+
+        }
+
+
+        roomOrderMap
+            .get(roomKey)
+            .push(slot);
+
+    }
+);
+
+
+/* =========================================================
+   SORT EACH ROOM'S PHYSICAL SLOTS
+
+   LEFT COLUMN first,
+   then RIGHT COLUMN,
+   benches from top to bottom.
+========================================================= */
+
+roomOrderMap.forEach(
+    slots => {
+
+        slots.sort(
+            (
+                a,
+                b
+            ) => {
+
+                if (
+                    a.column !==
+                    b.column
+                ) {
+
+                    return (
+                        a.column === "A"
+                            ? -1
+                            : 1
+                    );
+
+                }
+
+
+                return (
+                    Number(a.bench) -
+                    Number(b.bench)
+                );
+
+            }
+        );
+
+    }
+);
+
+
+/* =========================================================
+   SORT ROOMS NATURALLY
+========================================================= */
+
+const roomEntries =
+    [...roomOrderMap.entries()]
+        .sort(
+            (
+                [roomA],
+                [roomB]
+            ) =>
+                roomA.localeCompare(
+                    roomB,
+                    undefined,
+                    {
+                        numeric: true
+                    }
+                )
+        );
+
+
+/* =========================================================
+   HELPER — CHECK WHETHER A BENCH
+   CONTAINS A PARTICULAR CLASS
+========================================================= */
+
+function benchContainsClass(
+    group,
+    classKey
+) {
+
+    return (
+        group.__classCounts &&
+        group.__classCounts.has(
+            classKey
+        )
+    );
 
 }
 
 
 /* =========================================================
-   CREATE ROOM SLOT PLANS
+   HELPER — FIND BEST BENCH FOR A CLASS
 ========================================================= */
 
-const roomSlotPlans =
-    rooms
-        .map(
-            room => {
+function findBestBenchForClass(
+    classKey,
+    slotCapacity
+) {
 
-                const roomSlots =
-                    physicalBenchSlots
-                        .filter(
-                            slot =>
-                                String(
-                                    slot.roomId
-                                ) ===
-                                String(
-                                    room._id
-                                )
-                        )
-                        .sort(
-                            (
-                                a,
-                                b
-                            ) => {
+    let bestIndex =
+        -1;
 
-                                /*
-                                   Put 2-seat slots first
-                                   internally so that
-                                   2-student benches are
-                                   never accidentally
-                                   consumed by a 3-seat
-                                   slot when a 2-seat
-                                   slot still remains.
-                                */
+    let bestClassStudents =
+        -1;
 
-                                if (
-                                    a.capacity !==
-                                    b.capacity
-                                ) {
-
-                                    return (
-                                        a.capacity -
-                                        b.capacity
-                                    );
-
-                                }
+    let bestRegisterStudent =
+        null;
 
 
-                                if (
-                                    a.column !==
-                                    b.column
-                                ) {
+    for (
+        let i = 0;
+        i < remainingBenchGroups.length;
+        i++
+    ) {
 
-                                    return (
-                                        a.column === "A"
-                                            ? -1
-                                            : 1
-                                    );
-
-                                }
+        const group =
+            remainingBenchGroups[i];
 
 
-                                return (
-                                    Number(a.bench) -
-                                    Number(b.bench)
-                                );
+        /*
+           The physical bench must fit
+           inside this room slot.
+        */
 
-                            }
-                        );
+        if (
+            group.students.length >
+            slotCapacity
+        ) {
+
+            continue;
+
+        }
 
 
-                return {
-                    room,
-                    slots: roomSlots
-                };
+        if (
+            !benchContainsClass(
+                group,
+                classKey
+            )
+        ) {
 
-            }
-        )
-        .filter(
-            plan =>
-                plan.slots.length > 0
-        );
+            continue;
+
+        }
+
+
+        const classStudents =
+            group.__classCounts.get(
+                classKey
+            ) || 0;
+
+
+        const firstStudent =
+            group.students[0];
+
+
+        /*
+           Prefer the bench containing
+           MORE students from the target class.
+        */
+
+        if (
+            classStudents >
+            bestClassStudents
+        ) {
+
+            bestIndex =
+                i;
+
+            bestClassStudents =
+                classStudents;
+
+            bestRegisterStudent =
+                firstStudent;
+
+            continue;
+
+        }
+
+
+        /*
+           If tied, preserve register order.
+        */
+
+        if (
+            classStudents ===
+                bestClassStudents &&
+            bestRegisterStudent &&
+            firstStudent &&
+            compareRegisterNumbers(
+                firstStudent,
+                bestRegisterStudent
+            ) < 0
+        ) {
+
+            bestIndex =
+                i;
+
+            bestRegisterStudent =
+                firstStudent;
+
+        }
+
+    }
+
+
+    if (
+        bestIndex === -1
+    ) {
+
+        return null;
+
+    }
+
+
+    return remainingBenchGroups.splice(
+        bestIndex,
+        1
+    )[0];
+
+}
 
 
 /* =========================================================
-   FINAL BENCH ASSIGNMENTS
+   HELPER — FIND ANY VALID BENCH FOR SLOT
+========================================================= */
+
+function findAnyBenchForSlot(
+    slotCapacity,
+    preferredClassKey = ""
+) {
+
+    /*
+       First try benches containing the
+       preferred class.
+    */
+
+    if (
+        preferredClassKey
+    ) {
+
+        const preferred =
+            findBestBenchForClass(
+                preferredClassKey,
+                slotCapacity
+            );
+
+
+        if (
+            preferred
+        ) {
+
+            return preferred;
+
+        }
+
+    }
+
+
+    /*
+       Otherwise use the best remaining
+       bench that physically fits.
+
+       Prefer larger benches first so we
+       don't create unnecessary tiny
+       fragments.
+    */
+
+    let bestIndex =
+        -1;
+
+
+    for (
+        let i = 0;
+        i < remainingBenchGroups.length;
+        i++
+    ) {
+
+        const group =
+            remainingBenchGroups[i];
+
+
+        if (
+            group.students.length >
+            slotCapacity
+        ) {
+
+            continue;
+
+        }
+
+
+        if (
+            bestIndex === -1 ||
+            group.students.length >
+                remainingBenchGroups[
+                    bestIndex
+                ].students.length
+        ) {
+
+            bestIndex =
+                i;
+
+        }
+
+    }
+
+
+    if (
+        bestIndex === -1
+    ) {
+
+        return null;
+
+    }
+
+
+    return remainingBenchGroups.splice(
+        bestIndex,
+        1
+    )[0];
+
+}
+
+
+/* =========================================================
+   FIND CURRENT CLASS FOR ROOM BLOCK
+========================================================= */
+
+function findNextClassWithRemainingBenches() {
+
+    for (
+        const classKey
+        of classOrder
+    ) {
+
+        const exists =
+            remainingBenchGroups.some(
+                group =>
+                    benchContainsClass(
+                        group,
+                        classKey
+                    )
+            );
+
+
+        if (
+            exists
+        ) {
+
+            return classKey;
+
+        }
+
+    }
+
+
+    return "";
+
+}
+
+/* =========================================================
+   ROOM-AWARE BENCH SELECTION
+========================================================= */
+
+function isCohortAllowedInRoom(student, roomId) {
+
+    const registerNumber =
+        String(getRegisterNumber(student) || "")
+            .trim()
+            .toUpperCase();
+
+    if (!registerNumber) {
+        return false;
+    }
+
+    const confirmedRoomId =
+        confirmedRoomByRegister.get(registerNumber);
+
+    if (!confirmedRoomId) {
+        return false;
+    }
+
+    return String(confirmedRoomId) === String(roomId);
+
+}
+
+// ==========================================
+// GET REMAINING STUDENTS ELIGIBLE FOR A ROOM
+// ==========================================
+
+
+
+// ==========================================
+// BUILD VALID BENCHES FOR ONE ROOM ONLY
+// ==========================================
+
+
+/* =========================================================
+   FINAL ROOM ASSIGNMENTS
 ========================================================= */
 
 const finalBenchAssignments =
     [];
 
 
-/* =========================================================
-   FILL ROOMS ONE BY ONE
-========================================================= */
+/*
+   This remains active across rooms.
+
+   If BCA starts in one room and still has
+   BCA-containing benches remaining, the next
+   room continues BCA instead of jumping to
+   another class.
+*/
+
+let activeClassKey =
+    "";
+
 
 for (
-    const roomPlan
-    of roomSlotPlans
+    const [
+        roomNumber,
+        roomSlots
+    ]
+    of roomEntries
 ) {
 
-    const room =
-        roomPlan.room;
+    /*
+       If the current class has no benches
+       left, select the next class.
+    */
 
-    const roomSlots =
-        roomPlan.slots;
+    const activeStillExists =
+        activeClassKey &&
+        remainingBenchGroups.some(
+            group =>
+                benchContainsClass(
+                    group,
+                    activeClassKey
+                )
+        );
 
-    const roomGroups =
-        new Set();
+
+    if (
+        !activeStillExists
+    ) {
+
+        activeClassKey =
+            findNextClassWithRemainingBenches();
+
+    }
 
 
     /*
-       Find the benches that can physically
-       fit somewhere in this room.
+       Fill this physical room.
+
+       We process every physical slot
+       in the actual room order.
     */
 
     for (
@@ -5400,221 +9630,2527 @@ for (
         of roomSlots
     ) {
 
-        /*
-           First try an exact-capacity bench.
-
-           For a 2-seat physical bench:
-           only a 2-student bench can be used.
-
-           For a 3-seat physical bench:
-           3-student is preferred, then 2-student.
-        */
-
-        let candidates =
-            remainingRoomBenches.filter(
-                bench =>
-                    bench.students.length ===
-                    slot.capacity
-            );
-
-
-        /*
-           If this is a 3-seat physical bench
-           and no 3-student bench remains,
-           a 2-student bench can use it.
-        */
-
         if (
-            !candidates.length &&
-            slot.capacity === 3
+            remainingBenchGroups.length ===
+            0
         ) {
 
-            candidates =
-                remainingRoomBenches.filter(
-                    bench =>
-                        bench.students.length ===
-                        2
-                );
+            break;
 
         }
 
 
+        let selectedBench =
+    null;
+
+/*
+   PHASE 1:
+   Preserve the exact order in which
+   valid benches were generated.
+
+   This gives us:
+
+   Bench 1 → first generated bench
+   Bench 2 → second generated bench
+   Bench 3 → third generated bench
+   ...
+*/
+selectedBench =
+    findBenchForRoomSlot(slot);
+
         /*
-           If absolutely nothing fits,
-           this indicates a capacity assignment
-           problem.
+           No suitable bench.
         */
 
-        if (
-            !candidates.length
-        ) {
+        if (!selectedBench) {
 
-            Swal.close();
+    // No eligible bench for this room slot.
+    // Try the next physical slot instead.
+    continue;
 
-            await showAlert(
-                "Room Allocation Error",
-                "SmartSeat could not place the already-valid benches into the available room positions.",
-                "error"
-            );
-
-            seating = [];
-
-            updateStatistics();
-
-            renderSeatingTable();
-
-            return;
-
-        }
-
-
-        let selectedBench;
-
+}
 
         /*
-           First bench in a room:
-           choose a strong class/group seed.
-        */
-
-        if (
-            roomGroups.size === 0
-        ) {
-
-            selectedBench =
-                chooseRoomSeedBench(
-                    candidates
-                );
-
-        } else {
-
-            /*
-               Remaining benches:
-               choose one that shares groups
-               with the current room.
-            */
-
-            selectedBench =
-                chooseBenchForRoom(
-                    candidates,
-                    slot,
-                    roomGroups
-                );
-
-        }
-
-
-        if (
-            !selectedBench
-        ) {
-
-            Swal.close();
-
-            await showAlert(
-                "Room Allocation Error",
-                "SmartSeat could not create the teacher-style room grouping.",
-                "error"
-            );
-
-            seating = [];
-
-            updateStatistics();
-
-            renderSeatingTable();
-
-            return;
-
-        }
-
-
-        /*
-           Remove selected bench from pool.
-        */
-
-        const selectedIndex =
-            remainingRoomBenches.indexOf(
-                selectedBench
-            );
-
-
-        if (
-            selectedIndex !== -1
-        ) {
-
-            remainingRoomBenches.splice(
-                selectedIndex,
-                1
-            );
-
-        }
-
-
-        /*
-           Add its groups to the current
-           room's class block.
-        */
-
-        getBenchGroupKeys(
-            selectedBench
-        ).forEach(
-            key =>
-                roomGroups.add(
-                    key
-                )
-        );
-
-
-        /*
-           Update remaining group counts.
-        */
-
-        removeBenchFromGroupCounts(
-            selectedBench
-        );
-
-
-        /*
-           Save the physical position.
+           Save assignment.
         */
 
         finalBenchAssignments.push({
-
             slot,
-
             students:
                 selectedBench.students
-
         });
 
     }
 
 }
 
-
 /* =========================================================
-   FINAL CHECK
+   VERIFY ALL BENCHES WERE ALLOCATED
 ========================================================= */
 
-if (
-    remainingRoomBenches.length !== 0
-) {
+if (remainingBenchGroups.length > 0) {
+
+    const unallocatedStudents =
+        remainingBenchGroups.reduce(
+            (total, group) =>
+                total + group.students.length,
+            0
+        );
+
+    const unallocatedCohorts = [
+        ...new Set(
+            remainingBenchGroups.flatMap(
+                group =>
+                    group.students.map(student =>
+                        getStudentCohortKey(student)
+                    )
+            )
+        )
+    ];
+
+    console.error(
+        "Room-wise allocation incomplete:",
+        {
+            unallocatedStudents,
+            unallocatedCohorts,
+            remainingBenchGroups
+        }
+    );
 
     Swal.close();
 
     await showAlert(
-        "Room Allocation Error",
-        `${remainingRoomBenches.length} valid benches could not be placed into rooms.`,
+        "Room Capacity / Cohort Selection Issue",
+        `${unallocatedStudents} student(s) could not be allocated. Check whether their cohorts are selected in enough rooms with available capacity.`,
         "error"
     );
 
     seating = [];
 
     updateStatistics();
-
     renderSeatingTable();
 
     return;
 
 }
+
+/* =========================================================
+   B-SEAT PAPER BLOCK ORDER
+
+   A seats are NEVER changed.
+
+   B seats are arranged by:
+   1. Paper with the largest number of students in room
+   2. Same paper stays together
+   3. Register number ascending inside each paper
+   4. Every candidate must remain compatible with A
+   5. No student is ever reused
+========================================================= */
+
+const roomNumbersForBOrder = [
+    ...new Set(
+        finalBenchAssignments.map(
+            assignment =>
+                String(
+                    assignment.slot.roomNumber
+                )
+        )
+    )
+];
+
+for (
+    const roomNumber
+    of roomNumbersForBOrder
+) {
+
+    const roomAssignments =
+        finalBenchAssignments
+            .filter(
+                assignment =>
+                    String(
+                        assignment.slot.roomNumber
+                    ) === roomNumber
+            )
+            .filter(
+                assignment =>
+                    Number(
+                        assignment.slot.capacity
+                    ) === 2 &&
+                    assignment.students.length === 2
+            )
+            .sort(
+                (a, b) =>
+                    Number(a.slot.bench) -
+                    Number(b.slot.bench)
+            );
+
+    if (
+        roomAssignments.length === 0
+    ) {
+        continue;
+    }
+
+
+    /*
+       -------------------------------------------------------
+       GROUP CURRENT B STUDENTS BY PAPER
+       -------------------------------------------------------
+    */
+
+    const paperGroups = new Map();
+
+    roomAssignments.forEach(
+        assignment => {
+
+            const student =
+                assignment.students[1];
+
+            const paper =
+                getStudentPaperKey(
+                    student
+                ) || "UNKNOWN";
+
+            if (
+                !paperGroups.has(paper)
+            ) {
+                paperGroups.set(
+                    paper,
+                    []
+                );
+            }
+
+            paperGroups
+                .get(paper)
+                .push(student);
+        }
+    );
+
+
+    /*
+       -------------------------------------------------------
+       SORT EACH PAPER BY REGISTER NUMBER
+       -------------------------------------------------------
+    */
+
+    paperGroups.forEach(
+        students => {
+
+            students.sort(
+                compareRegisterNumbers
+            );
+
+        }
+    );
+
+
+    /*
+       -------------------------------------------------------
+       LARGEST PAPER FIRST
+       -------------------------------------------------------
+    */
+
+    const paperOrder =
+        [...paperGroups.keys()].sort(
+            (a, b) => {
+
+                const difference =
+                    paperGroups.get(b).length -
+                    paperGroups.get(a).length;
+
+                if (
+                    difference !== 0
+                ) {
+                    return difference;
+                }
+
+                return String(a)
+                    .localeCompare(
+                        String(b)
+                    );
+            }
+        );
+
+
+    /*
+       -------------------------------------------------------
+       BUILD PAPER-BLOCK LIST
+       -------------------------------------------------------
+    */
+
+    const candidates = [];
+
+    paperOrder.forEach(
+        paper => {
+
+            candidates.push(
+                ...paperGroups.get(
+                    paper
+                )
+            );
+
+        }
+    );
+
+
+    /*
+       -------------------------------------------------------
+       MATCH B STUDENTS TO A SEATS
+
+       We choose the FIRST compatible student
+       from the preferred paper order.
+
+       This means we do NOT partially swap students.
+       -------------------------------------------------------
+    */
+
+    const unused =
+        [...candidates];
+
+    const newBStudents = [];
+
+    let validBOrdering = true;
+
+    for (
+        const assignment
+        of roomAssignments
+    ) {
+
+        const aStudent =
+            assignment.students[0];
+
+        let selectedIndex =
+            -1;
+
+
+        /*
+           First try to continue the
+           same paper as the previous B seat.
+        */
+
+        if (
+            newBStudents.length > 0
+        ) {
+
+            const previousB =
+                newBStudents[
+                    newBStudents.length - 1
+                ];
+
+            const previousPaper =
+                getStudentPaperKey(
+                    previousB
+                );
+
+            for (
+                let i = 0;
+                i < unused.length;
+                i++
+            ) {
+
+                const candidate =
+                    unused[i];
+
+                const candidatePaper =
+                    getStudentPaperKey(
+                        candidate
+                    );
+
+                if (
+                    candidatePaper ===
+                        previousPaper &&
+                    canShareBench(
+                        [aStudent],
+                        candidate
+                    )
+                ) {
+
+                    selectedIndex =
+                        i;
+
+                    break;
+                }
+            }
+        }
+
+
+        /*
+           If same-paper continuation is impossible,
+           choose the first compatible candidate.
+        */
+
+        if (
+            selectedIndex === -1
+        ) {
+
+            for (
+                let i = 0;
+                i < unused.length;
+                i++
+            ) {
+
+                const candidate =
+                    unused[i];
+
+                if (
+                    canShareBench(
+                        [aStudent],
+                        candidate
+                    )
+                ) {
+
+                    selectedIndex =
+                        i;
+
+                    break;
+                }
+            }
+        }
+
+
+        /*
+   If no compatible B exists,
+   DO NOT reuse the original student.
+
+   Abort the complete B reorder and
+   keep the original B arrangement.
+*/
+
+if (
+    selectedIndex === -1
+) {
+    validBOrdering = false;
+    break;
+}
+
+        const selected =
+            unused.splice(
+                selectedIndex,
+                1
+            )[0];
+
+        newBStudents.push(
+            selected
+        );
+    }
+
+
+    /*
+       -------------------------------------------------------
+       APPLY COMPLETE B COLUMN
+       -------------------------------------------------------
+    */
+
+    if (
+    validBOrdering &&
+    newBStudents.length ===
+        roomAssignments.length
+) {
+    roomAssignments.forEach(
+        (
+            assignment,
+            index
+        ) => {
+
+            assignment.students[1] =
+                newBStudents[index];
+
+        }
+    );
+}
+}
+/* =========================================================
+   FINAL SAFETY CHECK
+========================================================= */
+
+if (
+    remainingBenchGroups.length > 0
+) {
+
+    Swal.close();
+
+
+    await showAlert(
+        "Room Allocation Error",
+        "Some valid benches could not be assigned to physical room slots.",
+        "error"
+    );
+
+
+    seating = [];
+
+
+    updateStatistics();
+    renderSeatingTable();
+
+
+    return;
+
+}
+
+/* =========================================================
+   FINAL B-SEAT ROOM OPTIMIZATION
+
+   PERMANENT RULES:
+
+   1. A seats NEVER change.
+   2. C seats NEVER change.
+   3. Only eligible B students can move.
+   4. 1-student room fragments are strongly avoided.
+   5. 2-student room fragments are avoided where possible.
+   6. 3+ students in a room are acceptable.
+   7. Register-number continuity is strongly protected.
+   8. Bench compatibility must remain valid.
+   9. Supplementary/additional students are NEVER moved
+      from their fixed seat.
+   10. No student can ever be duplicated.
+========================================================= */
+
+
+/*
+   ---------------------------------------------------------
+   ELIGIBLE B-SEAT ASSIGNMENTS
+
+   IMPORTANT CHANGE:
+
+   Previously we optimized only 2-seat benches.
+
+   Now we can optimize B seats from BOTH:
+
+       A | B
+
+   and:
+
+       A | C | B
+
+   This gives the optimizer more safe candidates to remove
+   avoidable one-student room fragments.
+
+   A and C are still completely protected.
+   ---------------------------------------------------------
+*/
+
+const bOptimizationAssignments =
+    finalBenchAssignments.filter(
+        assignment => {
+
+            if (
+                !assignment ||
+                !Array.isArray(
+                    assignment.students
+                )
+            ) {
+                return false;
+            }
+
+            /*
+               A B-seat must actually exist.
+            */
+
+            const bStudent =
+                assignment.students[1];
+
+            if (
+                !bStudent
+            ) {
+                return false;
+            }
+
+            /*
+               Supplementary/additional students
+               must keep their fixed seat.
+            */
+
+            if (
+                bStudent.__additionalEntry
+            ) {
+                return false;
+            }
+
+            /*
+               Need at least:
+
+               A + B
+
+               or:
+
+               A + C + B
+            */
+
+            if (
+                assignment.students.length <
+                2
+            ) {
+                return false;
+            }
+
+            return true;
+        }
+    );
+
+
+/*
+   ---------------------------------------------------------
+   SAFE B-SEAT OPTIMIZATION
+   ---------------------------------------------------------
+
+   Only B students are exchanged.
+
+   A and C remain exactly where they are.
+
+   For a 2-seat bench:
+
+       A | B
+
+   compatibility is checked against A.
+
+   For a 3-seat bench:
+
+       A | C | B
+
+   compatibility is checked against BOTH A and C.
+   ---------------------------------------------------------
+*/
+
+let optimizationImproved =
+    true;
+
+let optimizationPass =
+    0;
+
+const MAX_B_OPTIMIZATION_PASSES =
+    12;
+
+
+while (
+    optimizationImproved &&
+    optimizationPass <
+        MAX_B_OPTIMIZATION_PASSES
+) {
+
+    optimizationImproved =
+        false;
+
+    optimizationPass++;
+
+
+    const currentScore =
+        getBOptimizationScore(
+            bOptimizationAssignments
+        );
+
+
+    let bestScore =
+        currentScore;
+
+    let bestFirstIndex =
+        -1;
+
+    let bestSecondIndex =
+        -1;
+
+
+    /*
+       ------------------------------------------------------
+       TRY EVERY SAFE B-TO-B SWAP
+       ------------------------------------------------------
+    */
+
+    for (
+        let i = 0;
+        i <
+            bOptimizationAssignments.length - 1;
+        i++
+    ) {
+
+        for (
+            let j = i + 1;
+            j <
+                bOptimizationAssignments.length;
+            j++
+        ) {
+
+            const firstAssignment =
+                bOptimizationAssignments[i];
+
+            const secondAssignment =
+                bOptimizationAssignments[j];
+
+
+            if (
+                firstAssignment ===
+                secondAssignment
+            ) {
+                continue;
+            }
+
+
+            const firstB =
+                firstAssignment.students[1];
+
+            const secondB =
+                secondAssignment.students[1];
+
+
+            if (
+                !firstB ||
+                !secondB
+            ) {
+                continue;
+            }
+
+            /* ------------------------------------------
+   ROOM COHORT PROTECTION
+
+   Never move a student into a room
+   that does not allow their cohort.
+------------------------------------------ */
+
+const firstRoomId =
+    String(firstAssignment.slot.roomId);
+
+const secondRoomId =
+    String(secondAssignment.slot.roomId);
+
+if (
+    !isCohortAllowedInRoom(
+        secondB,
+        firstRoomId
+    ) ||
+    !isCohortAllowedInRoom(
+        firstB,
+        secondRoomId
+    )
+) {
+    continue;
+}
+
+
+            /*
+               Never move supplementary/additional
+               students through this optimizer.
+            */
+
+            if (
+                firstB.__additionalEntry ||
+                secondB.__additionalEntry
+            ) {
+                continue;
+            }
+
+
+            /*
+               Swapping students from the same
+               class/paper block cannot improve
+               the room distribution.
+            */
+
+            if (
+                getBOptimizationKey(
+                    firstB
+                ) ===
+                getBOptimizationKey(
+                    secondB
+                )
+            ) {
+                continue;
+            }
+
+
+            /*
+               ------------------------------------------------
+               FIXED STUDENTS
+
+               Everything except B is protected.
+
+               2-seat bench:
+
+                   students = [A, B]
+
+               fixed = [A]
+
+               3-seat bench:
+
+                   students = [A, C, B]
+
+               fixed = [A, C]
+               ------------------------------------------------
+            */
+
+            const firstFixedStudents =
+                firstAssignment.students
+                    .filter(
+                        (
+                            student,
+                            index
+                        ) =>
+                            index !== 1 &&
+                            student
+                    );
+
+
+            const secondFixedStudents =
+                secondAssignment.students
+                    .filter(
+                        (
+                            student,
+                            index
+                        ) =>
+                            index !== 1 &&
+                            student
+                    );
+
+
+            /*
+               ------------------------------------------------
+               SAFETY CHECK 1
+
+               Can second B student occupy
+               first bench?
+               ------------------------------------------------
+            */
+
+            let firstSwapValid =
+                true;
+
+            for (
+                const fixedStudent
+                of firstFixedStudents
+            ) {
+
+                if (
+                    !canShareBench(
+                        [fixedStudent],
+                        secondB
+                    )
+                ) {
+                    firstSwapValid =
+                        false;
+
+                    break;
+                }
+            }
+
+
+            if (
+                !firstSwapValid
+            ) {
+                continue;
+            }
+
+
+            /*
+               ------------------------------------------------
+               SAFETY CHECK 2
+
+               Can first B student occupy
+               second bench?
+               ------------------------------------------------
+            */
+
+            let secondSwapValid =
+                true;
+
+            for (
+                const fixedStudent
+                of secondFixedStudents
+            ) {
+
+                if (
+                    !canShareBench(
+                        [fixedStudent],
+                        firstB
+                    )
+                ) {
+                    secondSwapValid =
+                        false;
+
+                    break;
+                }
+            }
+
+
+            if (
+                !secondSwapValid
+            ) {
+                continue;
+            }
+
+
+            /*
+               ------------------------------------------------
+               FULL BENCH SAFETY CHECK
+
+               This additionally checks the complete
+               fixed group together.
+
+               This is especially important for:
+
+                   A | C | B
+               ------------------------------------------------
+            */
+
+            if (
+                !canShareBench(
+                    firstFixedStudents,
+                    secondB
+                )
+            ) {
+                continue;
+            }
+
+
+            if (
+                !canShareBench(
+                    secondFixedStudents,
+                    firstB
+                )
+            ) {
+                continue;
+            }
+
+
+            /*
+               ------------------------------------------------
+               TRY THE SWAP
+               ------------------------------------------------
+            */
+
+            firstAssignment.students[1] =
+                secondB;
+
+            secondAssignment.students[1] =
+                firstB;
+
+
+            const testScore =
+                getBOptimizationScore(
+                    bOptimizationAssignments
+                );
+
+
+            /*
+               Undo immediately.
+            */
+
+            firstAssignment.students[1] =
+                firstB;
+
+            secondAssignment.students[1] =
+                secondB;
+
+
+            /*
+               Keep ONLY a genuine improvement.
+
+               This protects the already-perfect
+               register ranges.
+            */
+
+            if (
+                testScore <
+                bestScore
+            ) {
+
+                bestScore =
+                    testScore;
+
+                bestFirstIndex =
+                    i;
+
+                bestSecondIndex =
+                    j;
+            }
+        }
+    }
+
+
+    /*
+       -------------------------------------------------------
+       APPLY BEST SWAP
+       -------------------------------------------------------
+    */
+
+    if (
+        bestFirstIndex !== -1 &&
+        bestSecondIndex !== -1
+    ) {
+
+        const firstAssignment =
+            bOptimizationAssignments[
+                bestFirstIndex
+            ];
+
+        const secondAssignment =
+            bOptimizationAssignments[
+                bestSecondIndex
+            ];
+
+
+        const tempB =
+            firstAssignment.students[1];
+
+
+        firstAssignment.students[1] =
+            secondAssignment.students[1];
+
+        secondAssignment.students[1] =
+            tempB;
+
+
+        optimizationImproved =
+            true;
+    }
+}
+
+
+/*
+   =========================================================
+   FINAL B-SEAT SAFETY CHECK
+   =========================================================
+*/
+
+
+/*
+   ---------------------------------------------------------
+   1. NO DUPLICATE B REGISTERS
+   ---------------------------------------------------------
+*/
+
+const optimizedBRegisters =
+    bOptimizationAssignments.map(
+        assignment =>
+            getRegisterNumber(
+                assignment.students[1]
+            )
+    );
+
+
+const optimizedBUniqueRegisters =
+    new Set(
+        optimizedBRegisters
+    );
+
+
+if (
+    optimizedBUniqueRegisters.size !==
+    optimizedBRegisters.length
+) {
+
+    throw new Error(
+        "B-seat optimization created duplicate registers."
+    );
+}
+
+
+/*
+   ---------------------------------------------------------
+   2. FINAL COMPLETE BENCH COMPATIBILITY CHECK
+   ---------------------------------------------------------
+
+   Check B against ALL fixed seats.
+
+   For:
+
+       A | B
+
+   fixed = A
+
+   For:
+
+       A | C | B
+
+   fixed = A + C
+   ---------------------------------------------------------
+*/
+
+bOptimizationAssignments.forEach(
+    assignment => {
+
+        const bStudent =
+            assignment.students[1];
+
+        const fixedStudents =
+            assignment.students
+                .filter(
+                    (
+                        student,
+                        index
+                    ) =>
+                        index !== 1 &&
+                        student
+                );
+
+
+        if (
+            !canShareBench(
+                fixedStudents,
+                bStudent
+            )
+        ) {
+
+            throw new Error(
+                "B-seat optimization created an invalid bench."
+            );
+        }
+    }
+);
+
+
+/*
+   Class + paper is used as the block key.
+
+   This is important because BCOM.CA and BCOM.CP
+   can have the same subject but are still different
+   classes in the seating report.
+*/
+function getBOptimizationKey(
+    student
+) {
+
+    const department =
+        normalizeDepartment(
+            student?.department
+        ) || "";
+
+    const paper =
+        getStudentPaperKey(
+            student
+        ) || "";
+
+    return `${department}||${paper}`;
+}
+
+
+/*
+   Calculate how "bad" the current B distribution is.
+
+   IMPORTANT:
+   - A/C seats are NOT changed by the optimizer.
+   - The score checks the COMPLETE room distribution.
+   - Class + paper is treated as one block.
+   - Register-number continuity across rooms is strongly protected.
+*/
+function getBOptimizationScore(
+    assignments
+) {
+
+    const roomPaperCounts =
+        new Map();
+
+    const blockTotals =
+        new Map();
+
+    const blockRoomRegisters =
+        new Map();
+
+
+    /*
+       -------------------------------------------------------
+       ROOM ORDER
+
+       This converts:
+
+       I BCOM.CA
+       I BCOM.CO
+       II BCOM.CA
+       II BCOM.CO
+       III BCOM.CO
+       ROOM 6
+       ROOM 7
+       ...
+
+       into a proper physical room order.
+       -------------------------------------------------------
+    */
+
+    function getRoomOptimizationOrder(
+        roomNumber
+    ) {
+
+        const value =
+            String(
+                roomNumber || ""
+            )
+            .trim()
+            .toUpperCase();
+
+        const roomMatch =
+            value.match(
+                /ROOM\s+(\d+)/
+            );
+
+        if (
+            roomMatch
+        ) {
+            return (
+                1000 +
+                Number(
+                    roomMatch[1]
+                )
+            );
+        }
+
+        const romanMatch =
+            value.match(
+                /^(I{1,3}|IV|V|VI|VII|VIII|IX|X)\b/
+            );
+
+        if (
+            romanMatch
+        ) {
+
+            const romanValues = {
+                I: 1,
+                II: 2,
+                III: 3,
+                IV: 4,
+                V: 5,
+                VI: 6,
+                VII: 7,
+                VIII: 8,
+                IX: 9,
+                X: 10
+            };
+
+            return (
+                romanValues[
+                    romanMatch[1]
+                ] || 999
+            );
+        }
+
+        const numericMatch =
+            value.match(
+                /^\d+/
+            );
+
+        if (
+            numericMatch
+        ) {
+            return Number(
+                numericMatch[0]
+            );
+        }
+
+        return 2000;
+    }
+
+
+    /*
+       -------------------------------------------------------
+       GET REGISTER NUMBER
+
+       Used only for continuity comparison.
+       -------------------------------------------------------
+    */
+
+    function getRegisterNumericValue(
+        student
+    ) {
+
+        const register =
+            String(
+                getRegisterNumber(
+                    student
+                ) || ""
+            );
+
+        const match =
+            register.match(
+                /(\d+)$/
+            );
+
+        if (
+            match
+        ) {
+            return Number(
+                match[1]
+            );
+        }
+
+        return Number.MAX_SAFE_INTEGER;
+    }
+
+
+    /*
+       -------------------------------------------------------
+       COUNT THE COMPLETE ROOM
+
+       VERY IMPORTANT:
+
+       We count A + C + B here.
+
+       Therefore the optimizer does NOT judge a room
+       using only B students.
+       -------------------------------------------------------
+    */
+
+    finalBenchAssignments.forEach(
+        assignment => {
+
+            const roomKey =
+                String(
+                    assignment.slot.roomNumber
+                );
+
+            if (
+                !roomPaperCounts.has(
+                    roomKey
+                )
+            ) {
+                roomPaperCounts.set(
+                    roomKey,
+                    new Map()
+                );
+            }
+
+            const roomCounts =
+                roomPaperCounts.get(
+                    roomKey
+                );
+
+            assignment.students.forEach(
+                student => {
+
+                    if (
+                        !student
+                    ) {
+                        return;
+                    }
+
+                    const blockKey =
+                        getBOptimizationKey(
+                            student
+                        );
+
+                    roomCounts.set(
+                        blockKey,
+                        (
+                            roomCounts.get(
+                                blockKey
+                            ) || 0
+                        ) + 1
+                    );
+
+                    blockTotals.set(
+                        blockKey,
+                        (
+                            blockTotals.get(
+                                blockKey
+                            ) || 0
+                        ) + 1
+                    );
+
+
+                    /*
+                       Store the register number
+                       inside its room.
+                    */
+
+                    if (
+                        !blockRoomRegisters.has(
+                            blockKey
+                        )
+                    ) {
+                        blockRoomRegisters.set(
+                            blockKey,
+                            new Map()
+                        );
+                    }
+
+                    const blockRooms =
+                        blockRoomRegisters.get(
+                            blockKey
+                        );
+
+                    if (
+                        !blockRooms.has(
+                            roomKey
+                        )
+                    ) {
+                        blockRooms.set(
+                            roomKey,
+                            []
+                        );
+                    }
+
+                    blockRooms
+                        .get(roomKey)
+                        .push(
+                            getRegisterNumericValue(
+                                student
+                            )
+                        );
+                }
+            );
+        }
+    );
+
+
+    let score = 0;
+
+
+    /*
+       =======================================================
+       PRIORITY 1
+       ROOM FRAGMENT PENALTY
+
+       1 student  = VERY BAD
+       2 students = BAD
+       3+         = ACCEPTABLE
+
+       A class/paper with only ONE student in the
+       entire exam is unavoidable, so don't penalize it.
+       =======================================================
+    */
+
+    roomPaperCounts.forEach(
+        roomCounts => {
+
+            roomCounts.forEach(
+                (
+                    count,
+                    blockKey
+                ) => {
+
+                    const total =
+                        blockTotals.get(
+                            blockKey
+                        ) || 0;
+
+                    if (
+                        total <= 1
+                    ) {
+                        return;
+                    }
+
+
+                    /*
+                       STRICTLY avoid
+                       one-student fragments.
+                    */
+
+                    if (
+                        count === 1
+                    ) {
+                        score +=
+                            100000;
+                    }
+
+
+                    /*
+                       Strongly avoid
+                       two-student fragments.
+                    */
+
+                    else if (
+                        count === 2
+                    ) {
+                        score +=
+                            1000;
+                    }
+
+                    /*
+                       3+ is completely acceptable.
+                    */
+                }
+            );
+        }
+    );
+
+
+    /*
+       =======================================================
+       PRIORITY 2
+       REGISTER-NUMBER CONTINUITY ACROSS ROOMS
+
+       Example:
+
+       GOOD:
+
+       Room III  -> 001 002
+       Room 7    -> 003 004
+       Room 8    -> 005 006 007
+
+       BAD:
+
+       Room III  -> 001 002 017
+       Room 7    -> 003 004 018
+
+       The BAD arrangement receives a huge penalty because
+       register 017 appears before 003.
+
+       This is the exact problem we are fixing.
+       =======================================================
+    */
+
+    blockRoomRegisters.forEach(
+        (
+            roomMap,
+            blockKey
+        ) => {
+
+            const roomEntries =
+                [
+                    ...roomMap.entries()
+                ]
+                .map(
+                    (
+                        [
+                            roomKey,
+                            registers
+                        ]
+                    ) => {
+
+                        const sortedRegisters =
+                            [
+                                ...registers
+                            ]
+                            .sort(
+                                (
+                                    a,
+                                    b
+                                ) =>
+                                    a - b
+                            );
+
+                        return {
+                            roomKey,
+                            roomOrder:
+                                getRoomOptimizationOrder(
+                                    roomKey
+                                ),
+                            registers:
+                                sortedRegisters
+                        };
+                    }
+                )
+                .sort(
+                    (
+                        a,
+                        b
+                    ) =>
+                        a.roomOrder -
+                        b.roomOrder
+                );
+
+
+            /*
+               Compare each room with the next room.
+
+               The highest register of the previous room
+               should normally be smaller than the lowest
+               register of the next room.
+            */
+
+            for (
+                let i = 0;
+                i <
+                    roomEntries.length - 1;
+                i++
+            ) {
+
+                const previousRoom =
+                    roomEntries[i];
+
+                const nextRoom =
+                    roomEntries[
+                        i + 1
+                    ];
+
+                if (
+                    !previousRoom
+                        .registers
+                        .length ||
+                    !nextRoom
+                        .registers
+                        .length
+                ) {
+                    continue;
+                }
+
+
+                const previousMax =
+                    previousRoom
+                        .registers[
+                            previousRoom
+                                .registers
+                                .length - 1
+                        ];
+
+                const nextMin =
+                    nextRoom
+                        .registers[0];
+
+
+                /*
+                   PERFECT:
+
+                   previousMax < nextMin
+                */
+
+                if (
+                    previousMax <
+                    nextMin
+                ) {
+
+                    /*
+                       Small gap is okay only when
+                       those registers are actually
+                       present later.
+
+                       No penalty here.
+                    */
+
+                    continue;
+                }
+
+
+                /*
+                   BAD:
+
+                   Previous room contains a later
+                   register than the next room.
+
+                   Example:
+
+                   Room III -> 001 002 017
+                   Room 7   -> 003 004 018
+
+                   017 > 003
+
+                   Give this a HUGE penalty.
+                */
+
+                const inversionSize =
+                    (
+                        previousMax -
+                        nextMin +
+                        1
+                    );
+
+                score +=
+                    50000 +
+                    (
+                        inversionSize *
+                        100
+                    );
+            }
+
+
+            /*
+               ------------------------------------------------
+               ALSO CHECK REGISTER ORDER INSIDE EACH ROOM
+               ------------------------------------------------
+
+               This catches:
+
+               001, 017, 003
+
+               even if room-to-room order happens
+               to look acceptable.
+               ------------------------------------------------
+            */
+
+            roomEntries.forEach(
+                roomEntry => {
+
+                    const registers =
+                        roomEntry.registers;
+
+                    for (
+                        let i = 0;
+                        i <
+                            registers.length - 1;
+                        i++
+                    ) {
+
+                        if (
+                            registers[i] >
+                            registers[i + 1]
+                        ) {
+
+                            score +=
+                                5000;
+                        }
+                    }
+                }
+            );
+        }
+    );
+
+
+    /*
+       =======================================================
+       PRIORITY 3
+       SAME CLASS/PAPER BLOCK CONTINUITY
+       =======================================================
+
+       Keep the same class/paper together where possible.
+
+       This is a SMALL penalty compared with register
+       inversion, so register continuity wins.
+       =======================================================
+    */
+
+    const roomColumnGroups =
+        new Map();
+
+    assignments.forEach(
+        assignment => {
+
+            const roomKey =
+                String(
+                    assignment.slot.roomNumber
+                );
+
+            const column =
+                String(
+                    assignment.slot.column
+                );
+
+            const key =
+                `${roomKey}||${column}`;
+
+            if (
+                !roomColumnGroups.has(
+                    key
+                )
+            ) {
+                roomColumnGroups.set(
+                    key,
+                    []
+                );
+            }
+
+            roomColumnGroups
+                .get(key)
+                .push(
+                    assignment
+                );
+        }
+    );
+
+
+    roomColumnGroups.forEach(
+        assignmentsInColumn => {
+
+            assignmentsInColumn.sort(
+                (
+                    a,
+                    b
+                ) =>
+                    Number(
+                        a.slot.bench
+                    ) -
+                    Number(
+                        b.slot.bench
+                    )
+            );
+
+            let previousBlock =
+                null;
+
+            assignmentsInColumn.forEach(
+                assignment => {
+
+                    const student =
+                        assignment.students[1];
+
+                    if (
+                        !student
+                    ) {
+                        return;
+                    }
+
+                    const block =
+                        getBOptimizationKey(
+                            student
+                        );
+
+                    if (
+                        previousBlock !== null &&
+                        previousBlock !== block
+                    ) {
+                        score +=
+                            25;
+                    }
+
+                    previousBlock =
+                        block;
+                }
+            );
+        }
+    );
+
+
+    /*
+       =======================================================
+       PRIORITY 4
+       REGISTER ORDER INSIDE SAME PAPER/CLASS
+       =======================================================
+
+       Very small penalty.
+
+       This means the optimizer will prefer:
+
+       014
+       015
+       016
+       017
+       018
+
+       over:
+
+       017
+       014
+       018
+       015
+       =======================================================
+    */
+
+    roomColumnGroups.forEach(
+        assignmentsInColumn => {
+
+            for (
+                let i = 0;
+                i <
+                    assignmentsInColumn.length - 1;
+                i++
+            ) {
+
+                const first =
+                    assignmentsInColumn[i]
+                        .students[1];
+
+                const second =
+                    assignmentsInColumn[
+                        i + 1
+                    ].students[1];
+
+                if (
+                    !first ||
+                    !second
+                ) {
+                    continue;
+                }
+
+                const firstBlock =
+                    getBOptimizationKey(
+                        first
+                    );
+
+                const secondBlock =
+                    getBOptimizationKey(
+                        second
+                    );
+
+                if (
+                    firstBlock ===
+                    secondBlock
+                ) {
+
+                    if (
+                        compareRegisterNumbers(
+                            first,
+                            second
+                        ) > 0
+                    ) {
+
+                        score +=
+                            1;
+                    }
+                }
+            }
+        }
+    );
+
+
+    return score;
+}
+
+/* =========================================================
+   FINAL SINGLETON ROOM FIX
+
+   PERMANENT RULE:
+   - Avoid a class/paper appearing only once in a room
+   - Never hardcode a register number
+   - A and C seats never move
+   - Only B seats may be exchanged
+   - Supplementary/additional students never move
+   - Never create duplicate registers
+   - Only keep a swap if it removes a singleton
+========================================================= */
+
+function getActualBIndex(assignment) {
+    if (
+        !assignment ||
+        !Array.isArray(assignment.students)
+    ) {
+        return -1;
+    }
+
+    const seats =
+        getSeatLabelsForCapacity(
+            assignment.slot?.capacity
+        );
+
+    return seats.indexOf("B");
+}
+
+
+function getRoomKeyForAssignment(assignment) {
+    return String(
+        assignment?.slot?.roomNumber ||
+        assignment?.slot?.room ||
+        ""
+    );
+}
+
+
+function getRoomBlockCounts(roomNumber) {
+
+    const counts = new Map();
+
+    finalBenchAssignments.forEach(
+        assignment => {
+
+            if (
+                getRoomKeyForAssignment(
+                    assignment
+                ) !==
+                String(roomNumber)
+            ) {
+                return;
+            }
+
+            if (
+                !Array.isArray(
+                    assignment.students
+                )
+            ) {
+                return;
+            }
+
+            assignment.students.forEach(
+                student => {
+
+                    if (!student) {
+                        return;
+                    }
+
+                    const key =
+                        getBOptimizationKey(
+                            student
+                        );
+
+                    counts.set(
+                        key,
+                        (
+                            counts.get(key) ||
+                            0
+                        ) + 1
+                    );
+                }
+            );
+        }
+    );
+
+    return counts;
+}
+
+
+/*
+   Count how many singleton blocks
+   currently exist in the complete seating.
+*/
+function countSingletonBlocks() {
+
+    let total = 0;
+
+    const roomNumbers =
+        new Set();
+
+    finalBenchAssignments.forEach(
+        assignment => {
+
+            roomNumbers.add(
+                getRoomKeyForAssignment(
+                    assignment
+                )
+            );
+        }
+    );
+
+    roomNumbers.forEach(
+        roomNumber => {
+
+            const counts =
+                getRoomBlockCounts(
+                    roomNumber
+                );
+
+            counts.forEach(
+                count => {
+
+                    if (
+                        count === 1
+                    ) {
+                        total++;
+                    }
+
+                }
+            );
+        }
+    );
+
+    return total;
+}
+
+
+let singletonImproved =
+    true;
+
+/*
+   ---------------------------------------------------------
+   REGISTER CONTINUITY PROTECTION
+
+   A singleton fix is NOT allowed to create ugly
+   register-number jumps inside a room.
+
+   Example:
+
+       009
+       010
+       011
+       025
+
+   is strongly worse than:
+
+       009
+       010
+       011
+
+   The natural sequence must remain protected.
+--------------------------------------------------------- */
+
+function getRoomRegisterContinuityScore() {
+
+    let score = 0;
+
+    const roomBlocks =
+        new Map();
+
+
+    finalBenchAssignments.forEach(
+        assignment => {
+
+            const room =
+                getRoomKeyForAssignment(
+                    assignment
+                );
+
+            if (
+                !roomBlocks.has(room)
+            ) {
+                roomBlocks.set(
+                    room,
+                    new Map()
+                );
+            }
+
+
+            const blocks =
+                roomBlocks.get(room);
+
+
+            assignment.students.forEach(
+                student => {
+
+                    if (!student) {
+                        return;
+                    }
+
+
+                    const block =
+                        getBOptimizationKey(
+                            student
+                        );
+
+
+                    if (
+                        !blocks.has(block)
+                    ) {
+                        blocks.set(
+                            block,
+                            []
+                        );
+                    }
+
+
+                    blocks
+                        .get(block)
+                        .push(
+                            student
+                        );
+                }
+            );
+        }
+    );
+
+
+    roomBlocks.forEach(
+        blocks => {
+
+            blocks.forEach(
+                studentsInBlock => {
+
+                    if (
+                        studentsInBlock.length <
+                        2
+                    ) {
+                        return;
+                    }
+
+
+                    const numbers =
+                        studentsInBlock
+                            .map(
+                                student =>
+                                    Number(
+                                        String(
+                                            getRegisterNumber(
+                                                student
+                                            ) || ""
+                                        ).match(
+                                            /(\d+)$/
+                                        )?.[1]
+                                    )
+                            )
+                            .filter(
+                                number =>
+                                    Number.isFinite(
+                                        number
+                                    )
+                            )
+                            .sort(
+                                (
+                                    a,
+                                    b
+                                ) =>
+                                    a - b
+                            );
+
+
+                    for (
+                        let i = 1;
+                        i < numbers.length;
+                        i++
+                    ) {
+
+                        const gap =
+                            numbers[i] -
+                            numbers[i - 1];
+
+                        /*
+                           Consecutive registers:
+                               001 → 002
+                           gap = 1
+                           penalty = 0
+
+                           011 → 025
+                           gap = 14
+                           penalty = 13
+                        */
+                        if (
+                            gap > 1
+                        ) {
+                            score +=
+                                gap - 1;
+                        }
+                    }
+                }
+            );
+        }
+    );
+
+
+    return score;
+}
+
+let singletonPass =
+    0;
+
+const MAX_SINGLETON_PASSES =
+    10;
+
+
+while (
+    singletonImproved &&
+    singletonPass <
+        MAX_SINGLETON_PASSES
+) {
+
+    singletonImproved =
+        false;
+
+    singletonPass++;
+
+
+    const beforeSingletonCount =
+        countSingletonBlocks();
+
+
+    let bestFirst =
+        null;
+
+    let bestSecond =
+        null;
+
+    let bestScore =
+        beforeSingletonCount;
+
+    let bestContinuityScore =
+    getRoomRegisterContinuityScore();
+
+
+    /*
+       Try every possible B-seat exchange.
+    */
+    for (
+        let i = 0;
+        i <
+            finalBenchAssignments.length;
+        i++
+    ) {
+
+        const firstAssignment =
+            finalBenchAssignments[i];
+
+        const firstBIndex =
+            getActualBIndex(
+                firstAssignment
+            );
+
+        if (
+            firstBIndex === -1
+        ) {
+            continue;
+        }
+
+        const firstB =
+            firstAssignment.students[
+                firstBIndex
+            ];
+
+        if (
+            !firstB ||
+            firstB.__additionalEntry
+        ) {
+            continue;
+        }
+
+
+        for (
+            let j = i + 1;
+            j <
+                finalBenchAssignments.length;
+            j++
+        ) {
+
+            const secondAssignment =
+                finalBenchAssignments[j];
+
+            const secondBIndex =
+                getActualBIndex(
+                    secondAssignment
+                );
+
+            if (
+                secondBIndex === -1
+            ) {
+                continue;
+            }
+
+            const secondB =
+                secondAssignment.students[
+                    secondBIndex
+                ];
+
+            if (
+                !secondB ||
+                secondB.__additionalEntry
+            ) {
+                continue;
+            }
+
+
+            /*
+               Same room does not help
+               room-level singleton counts.
+            */
+            if (
+                getRoomKeyForAssignment(
+                    firstAssignment
+                ) ===
+                getRoomKeyForAssignment(
+                    secondAssignment
+                )
+            ) {
+                continue;
+            }
+
+
+            const firstA =
+                firstAssignment.students[0];
+
+            const secondA =
+                secondAssignment.students[0];
+
+
+            /*
+               For 3-seat benches,
+               C must also remain compatible.
+            */
+            const firstFixed =
+                firstAssignment.students
+                    .filter(
+                        (
+                            student,
+                            index
+                        ) =>
+                            index !==
+                                firstBIndex &&
+                            student
+                    );
+
+
+            const secondFixed =
+                secondAssignment.students
+                    .filter(
+                        (
+                            student,
+                            index
+                        ) =>
+                            index !==
+                                secondBIndex &&
+                            student
+                    );
+
+
+            /*
+               SAFETY CHECK #1
+            */
+            if (
+                !canShareBench(
+                    firstFixed,
+                    secondB
+                )
+            ) {
+                continue;
+            }
+
+
+            /*
+               SAFETY CHECK #2
+            */
+            if (
+                !canShareBench(
+                    secondFixed,
+                    firstB
+                )
+            ) {
+                continue;
+            }
+
+
+            /*
+               Try the exchange.
+            */
+            firstAssignment.students[
+                firstBIndex
+            ] = secondB;
+
+            secondAssignment.students[
+                secondBIndex
+            ] = firstB;
+
+            const beforeContinuityScore =
+    getRoomRegisterContinuityScore();
+
+
+            const afterSingletonCount =
+                countSingletonBlocks();
+
+            const afterContinuityScore =
+    getRoomRegisterContinuityScore();
+
+
+            /*
+               Undo immediately.
+            */
+            firstAssignment.students[
+                firstBIndex
+            ] = firstB;
+
+            secondAssignment.students[
+                secondBIndex
+            ] = secondB;
+
+
+            /*
+   ---------------------------------------------------------
+   ACCEPT ONLY IF:
+
+   1. Singleton count improves
+   2. Register continuity does NOT get worse
+
+   This prevents things like:
+
+       BAHR009
+       BAHR010
+       BAHR011
+       BAHR025
+
+   and:
+
+       CCOR001
+       CCOR064
+       CCOR065
+       CCOR066
+       CCOR068
+--------------------------------------------------------- */
+
+if (
+    afterSingletonCount <
+        bestScore &&
+    afterContinuityScore <=
+        beforeContinuityScore
+) {
+
+    bestScore =
+        afterSingletonCount;
+
+    bestFirst =
+        firstAssignment;
+
+    bestSecond =
+        secondAssignment;
+}
+        }
+    }
+
+
+    /*
+       Apply the best singleton-removing swap.
+    */
+    if (
+        bestFirst &&
+        bestSecond
+    ) {
+
+        const firstBIndex =
+            getActualBIndex(
+                bestFirst
+            );
+
+        const secondBIndex =
+            getActualBIndex(
+                bestSecond
+            );
+
+
+        const tempB =
+            bestFirst.students[
+                firstBIndex
+            ];
+
+
+        bestFirst.students[
+            firstBIndex
+        ] =
+            bestSecond.students[
+                secondBIndex
+            ];
+
+
+        bestSecond.students[
+            secondBIndex
+        ] =
+            tempB;
+
+
+        singletonImproved =
+            true;
+    }
+}
+
+
+/*
+   FINAL SINGLETON-FIX SAFETY CHECK
+*/
+finalBenchAssignments.forEach(
+    assignment => {
+
+        const bIndex =
+            getActualBIndex(
+                assignment
+            );
+
+        if (
+            bIndex === -1
+        ) {
+            return;
+        }
+
+        const bStudent =
+            assignment.students[
+                bIndex
+            ];
+
+        if (!bStudent) {
+            return;
+        }
+
+
+        const fixedStudents =
+            assignment.students
+                .filter(
+                    (
+                        student,
+                        index
+                    ) =>
+                        index !==
+                            bIndex &&
+                        student
+                );
+
+
+        if (
+            !canShareBench(
+                fixedStudents,
+                bStudent
+            )
+        ) {
+
+            throw new Error(
+                "Singleton optimization created an invalid bench."
+            );
+        }
+    }
+);
+
+/* =========================================================
+   CLEAN TEMPORARY PROPERTIES
+========================================================= */
+
+successfulBenchGroups.forEach(
+    group => {
+
+        delete group.__classCounts;
+
+    }
+);
 
 /* =========================================================
    CREATE FINAL SEATING
@@ -5637,36 +12173,13 @@ finalBenchAssignments.forEach(
         */
 
         const benchStudents =
-            [...assignment.students]
-                .sort(
-                    compareRegisterNumbers
-                );
+    [...assignment.students];
 
 
         const seatsForBench =
-            ["A"];
-
-
-        if (
-            slot.capacity >= 3
-        ) {
-
-            seatsForBench.push(
-                "C"
+            getSeatLabelsForCapacity(
+                slot.capacity
             );
-
-        }
-
-
-        if (
-            slot.capacity >= 2
-        ) {
-
-            seatsForBench.push(
-                "B"
-            );
-
-        }
 
 
         benchStudents.forEach(
@@ -6046,12 +12559,41 @@ generatedSeating.sort(
    SUCCESS.
 */
 
-seating =
-    generatedSeating;
+// Store the successfully validated allocation plan.
+cachedAllocationPlan = [...generatedSeating];
 
+// Display the proposed room allocations.
+updateRoomAllocationPreview(generatedSeating);
+
+
+// PREVIEW MODE — do not commit or save final seating.
+if (previewOnly) {
+
+    seating = previousSeating;
+
+    updateGenerationProgress(
+        100,
+        "Allocation preview calculated!"
+    );
+
+    await wait(500);
+
+    Swal.close();
+
+    console.log(
+        "✅ ALLOCATION PREVIEW CALCULATED",
+        cachedAllocationPlan
+    );
+
+    return;
+
+}
+
+
+// NORMAL GENERATION MODE.
+seating = generatedSeating;
 
 await wait(500);
-
 
     /* --------------------------------------
        STEP 6
@@ -7019,25 +13561,25 @@ function updateStatistics() {
     }
 
 
-    if (allocatedCount) {
+    const confirmedStudentCount =
+    getAllConfirmedRoomAllocations().length;
 
-        allocatedCount.textContent =
-            seating.length;
+if (allocatedCount) {
 
-    }
+    allocatedCount.textContent =
+        confirmedStudentCount;
 
+}
 
-    if (remainingCount) {
+if (remainingCount) {
 
-        remainingCount.textContent =
-            Math.max(
-                0,
-                capacity -
-                seating.length
-            );
+    remainingCount.textContent =
+        Math.max(
+            0,
+            capacity - confirmedStudentCount
+        );
 
-    }
-
+}
 }
 
 
@@ -7149,6 +13691,8 @@ async function clearGeneratedSeating() {
 
 
     seating = [];
+
+    updateRoomAllocationPreview();
 
 localStorage.removeItem(
     "smartseatGeneratedReport"
@@ -7796,14 +14340,15 @@ function generateOfficialPDF() {
         <head>
 
             <title>
-                ${escapeHtml(
-                    examName
-                )}
-                - Seating Arrangement
-            </title>
+    ${escapeHtml(
+        examName
+    )}
+    - Seating Arrangement
+</title>
 
+<style>
 
-           .print-btn {
+.print-btn {
     display: inline-block;
     padding: 10px 18px;
     margin-bottom: 20px;
@@ -7816,10 +14361,41 @@ function generateOfficialPDF() {
 }
 
 @media print {
+
     .print-btn {
         display: none !important;
     }
+
 }
+
+body {
+    font-family: Arial, sans-serif;
+    margin: 30px;
+}
+
+h1,
+h2,
+p {
+    text-align: center;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+th,
+td {
+    border: 1px solid #333;
+    padding: 7px;
+    text-align: center;
+}
+
+th {
+    background: #eee;
+}
+
+</style>
 
         </head>
 
@@ -7992,6 +14568,24 @@ function setupButtonEvents() {
 
     }
 
+    // --------------------------------------
+// SUGGESTED ALLOCATION
+// --------------------------------------
+
+const generateSuggestedBtn =
+    document.getElementById(
+        "generateSuggestedBtn"
+    );
+
+if (generateSuggestedBtn) {
+
+    generateSuggestedBtn.addEventListener(
+        "click",
+        generateSuggestedAllocation
+    );
+
+}
+
 
     /* --------------------------------------
        PREVIEW
@@ -8156,6 +14750,8 @@ document.addEventListener(
         await loadExams();
 
         await loadRooms();
+
+        renderRoomCohortConfiguration();
 
         await loadMasterStudents();
 

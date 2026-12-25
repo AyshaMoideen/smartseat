@@ -489,3 +489,55 @@ RESPONSIVE
     }
 
 }
+.summary-exam-name {
+    font-size: 20px !important;
+    line-height: 1.4;
+    max-width: 100%;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: break-word;
+}
+/* Compact statistics cards */
+.stats-grid {
+    gap: 16px;
+}
+
+.stat-card {
+    min-height: 150px;
+    padding: 20px 15px;
+}
+
+.stat-card i {
+    font-size: 30px;
+    margin-bottom: 8px;
+}
+
+.stat-card h3 {
+    font-size: 30px;
+    margin: 5px 0;
+}
+
+.stat-card p {
+    margin-bottom: 0;
+}
+
+/* Compact import summary */
+.summary-card {
+    padding: 22px 25px;
+}
+
+.summary-card .row > div {
+    min-width: 0;
+}
+
+.summary-exam-name {
+    font-size: 18px !important;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}

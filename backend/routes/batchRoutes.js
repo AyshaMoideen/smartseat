@@ -1,59 +1,40 @@
 const express = require("express");
-
 const router = express.Router();
 
 const {
     addBatch,
     getBatches,
     updateBatch,
+    archiveBatch,
+    restoreBatch,
     deleteBatch,
     moveBatchToNextSemester
 } = require("../controllers/batchController");
 
 const protect = require("../middleware/authMiddleware");
+const { authorize } = require("../middleware/authMiddleware");
 
-/* ==========================================
-   PROTECT ALL BATCH ROUTES
-========================================== */
-
+// All routes require authentication
 router.use(protect);
 
-
-/* ==========================================
-   ADD BATCH
-   POST /api/batches
-========================================== */
-
-router.post("/", addBatch);
-
-
-/* ==========================================
-   GET ALL BATCHES
-   GET /api/batches
-========================================== */
-
+// Admin and Teacher can view batches
 router.get("/", getBatches);
+
+// Only Admin can manage batches
+router.post("/", authorize("Admin"), addBatch);
 
 router.put(
     "/:id/next-semester",
+    authorize("Admin"),
     moveBatchToNextSemester
 );
 
-/* ==========================================
-   UPDATE BATCH
-   PUT /api/batches/:id
-========================================== */
+router.put("/:id/archive", authorize("Admin"), archiveBatch);
 
-router.put("/:id", updateBatch);
+router.put("/:id/restore", authorize("Admin"), restoreBatch);
 
+router.put("/:id", authorize("Admin"), updateBatch);
 
-/* ==========================================
-   DELETE BATCH
-   DELETE /api/batches/:id
-========================================== */
-
-router.delete("/:id", deleteBatch);
-
+router.delete("/:id", authorize("Admin"), deleteBatch);
 
 module.exports = router;
-

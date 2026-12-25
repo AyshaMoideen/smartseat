@@ -1,5 +1,4 @@
 const express = require("express");
-
 const router = express.Router();
 
 const {
@@ -8,43 +7,42 @@ const {
     updateStudent,
     deleteStudent,
     assignStudentsToBatch,
-    fixBatchRegisterPrefixes
-
+    fixBatchRegisterPrefixes,
+    deleteStudentsWithInvalidBatch
 } = require("../controllers/studentController");
 
-const protect =
-    require("../middleware/authMiddleware");
+const protect = require("../middleware/authMiddleware");
+const { authorize } = require("../middleware/authMiddleware");
 
-// Protect all student routes
-
+// All routes require authentication
 router.use(protect);
 
-// Add Student
-
-router.post("/", addStudent);
-
-// Get All Students
-
+// Admin and Teacher can view students
 router.get("/", getStudents);
 
-// Update Student
+// Only Admin can manage student records
+router.post("/", authorize("Admin"), addStudent);
 
 router.put(
     "/assign-batch",
+    authorize("Admin"),
     assignStudentsToBatch
 );
 
-// Fix register prefixes for a specific batch
+router.delete(
+    "/cleanup-invalid-batch",
+    authorize("Admin"),
+    deleteStudentsWithInvalidBatch
+);
 
 router.put(
     "/fix-prefix/:batchId",
+    authorize("Admin"),
     fixBatchRegisterPrefixes
 );
 
-router.put("/:id", updateStudent);
+router.put("/:id", authorize("Admin"), updateStudent);
 
-// Delete Student
-
-router.delete("/:id", deleteStudent);
+router.delete("/:id", authorize("Admin"), deleteStudent);
 
 module.exports = router;

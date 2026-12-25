@@ -604,73 +604,92 @@ function getStudentSubject(
 
     if (
         !selectedExam ||
-        !Array.isArray(
-            selectedExam.subjects
-        )
+        !Array.isArray(selectedExam.subjects)
     ) {
-
         return "Examination Paper";
-
     }
-
 
     const studentDepartment =
         normalizeDepartment(
-            student.department
+            student?.department
         );
 
+    const studentBatch =
+        String(
+            student?.batch?._id ||
+            student?.batch ||
+            student?.batchId ||
+            ""
+        );
+
+    const studentSemester =
+        Number(student?.semester || 0);
 
     const subject =
         selectedExam.subjects.find(
             subject => {
 
-                if (
-                    !Array.isArray(
-                        subject.departments
-                    )
-                ) {
+                const subjectDepartment =
+                    normalizeDepartment(
+                        subject?.department
+                    );
 
-                    return false;
+                const subjectDepartments =
+                    Array.isArray(subject?.departments)
+                        ? subject.departments
+                        : subjectDepartment
+                            ? [subjectDepartment]
+                            : [];
 
-                }
+                const departmentMatches =
+                    subjectDepartments.some(
+                        department => {
 
+                            const normalized =
+                                normalizeDepartment(
+                                    department
+                                );
 
-                return subject.departments.some(
-                    department => {
+                            if (
+                                normalized ===
+                                "BCOM.CA/CP"
+                            ) {
+                                return (
+                                    studentDepartment === "BCOM.CA" ||
+                                    studentDepartment === "BCOM.CP"
+                                );
+                            }
 
-                        const examDepartment =
-                            normalizeDepartment(
-                                department
-                            );
-
-
-                        if (
-                            examDepartment ===
-                            "BCOM.CA/CP"
-                        ) {
-
-                            return (
-                                studentDepartment ===
-                                    "BCOM.CA" ||
-
-                                studentDepartment ===
-                                    "BCOM.CP"
-                            );
+                            return normalized ===
+                                studentDepartment;
 
                         }
+                    );
 
+                if (!departmentMatches) {
+                    return false;
+                }
 
-                        return (
-                            examDepartment ===
-                            studentDepartment
-                        );
+                const subjectBatch =
+                    String(
+                        subject?.batch?._id ||
+                        subject?.batch ||
+                        ""
+                    );
 
-                    }
+                const subjectSemester =
+                    Number(subject?.semester || 0);
+
+                return (
+                    (!studentBatch || !subjectBatch ||
+                        studentBatch === subjectBatch)
+                    &&
+                    (!studentSemester || !subjectSemester ||
+                        studentSemester === subjectSemester)
                 );
 
             }
         );
-
 
     return (
         subject?.subjectName ||
@@ -725,320 +744,156 @@ function getDepartmentStrength(
 
 }
 
+
 /* ==========================================
    REGISTER RANGE
 ========================================== */
 
-function getRegisterRange(
-    students
-) {
+function getRegisterRange(students) {
 
-    if (
-        !Array.isArray(students) ||
-        students.length === 0
-    ) {
-
+    if (!Array.isArray(students) || students.length === 0) {
         return "-";
-
     }
 
-
-    /* --------------------------------------
-       GET UNIQUE REGISTER NUMBERS
-    -------------------------------------- */
-
-    const registers =
-        [
-            ...new Set(
-
-                students
-                    .map(
-                        student =>
-                            String(
-                                student?.registerNumber ||
-                                student?.regNo ||
-                                ""
-                            )
-                                .trim()
-                                .toUpperCase()
+    const registers = [
+        ...new Set(
+            students
+                .map(student =>
+                    String(
+                        student?.registerNumber ||
+                        student?.regNo ||
+                        ""
                     )
-
-                    .filter(Boolean)
-
-            )
-        ];
-
+                        .trim()
+                        .toUpperCase()
+                )
+                .filter(Boolean)
+        )
+    ];
 
     if (!registers.length) {
-
         return "-";
-
     }
 
+    const groups = new Map();
 
-    /* --------------------------------------
-       PARSE REGISTER NUMBER
+    registers.forEach(register => {
 
-       Example:
-
-       MD24BTMR001
-
-       prefix = MD24BTMR
-       number = 1
-    -------------------------------------- */
-
-    function parseRegister(
-        register
-    ) {
-
-        const match =
-            register.match(
-                /^(.*?)(\d+)$/
-            );
-
+        const match = register.match(/^(.*?)(\d+)$/);
 
         if (!match) {
-
-            return {
-
-                register,
-                prefix: register,
-                number: null
-
-            };
-
-        }
-
-
-        return {
-
-            register,
-
-            prefix: match[1],
-
-            number:
-                Number(
-                    match[2]
-                )
-
-        };
-
-    }
-
-
-    /* --------------------------------------
-       GROUP BY REGISTER PREFIX
-    -------------------------------------- */
-
-    const prefixGroups =
-        new Map();
-
-
-    registers.forEach(
-        register => {
-
-            const parsed =
-                parseRegister(
-                    register
-                );
-
-
-            if (
-                !prefixGroups.has(
-                    parsed.prefix
-                )
-            ) {
-
-                prefixGroups.set(
-                    parsed.prefix,
-                    []
-                );
-
+            if (!groups.has(register)) {
+                groups.set(register, []);
             }
 
+            groups.get(register).push({
+                register,
+                number: null
+            });
 
-            prefixGroups
-                .get(
-                    parsed.prefix
-                )
-                .push(
-                    parsed
-                );
-
+            return;
         }
-    );
 
+        const prefix = match[1];
+        const number = Number(match[2]);
+
+        if (!groups.has(prefix)) {
+            groups.set(prefix, []);
+        }
+
+        groups.get(prefix).push({
+            register,
+            number
+        });
+
+    });
 
     const ranges = [];
 
+    groups.forEach(items => {
 
-    /* --------------------------------------
-       BUILD REAL CONSECUTIVE RANGES
-    -------------------------------------- */
-
-    prefixGroups.forEach(
-        items => {
-
-            items.sort(
-                (
-                    a,
-                    b
-                ) => {
-
-                    if (
-                        a.number === null ||
-                        b.number === null
-                    ) {
-
-                        return a.register.localeCompare(
-                            b.register,
-                            undefined,
-                            {
-                                numeric: true
-                            }
-                        );
-
-                    }
-
-
-                    return (
-                        a.number -
-                        b.number
-                    );
-
-                }
-            );
-
-
-            let start =
-                items[0];
-
-            let previous =
-                items[0];
-
-
-            for (
-                let i = 1;
-                i < items.length;
-                i++
-            ) {
-
-                const current =
-                    items[i];
-
-
-                /* --------------------------------
-                   CONSECUTIVE NUMBER
-                -------------------------------- */
-
-                if (
-                    current.number !== null &&
-                    previous.number !== null &&
-                    current.number ===
-                        previous.number + 1
-                ) {
-
-                    previous =
-                        current;
-
-                    continue;
-
-                }
-
-
-                /* --------------------------------
-                   CLOSE PREVIOUS RANGE
-                -------------------------------- */
-
-                if (
-                    start.number !== null &&
-                    previous.number !== null
-                ) {
-
-                    if (
-                        start.number ===
-                        previous.number
-                    ) {
-
-                        ranges.push(
-                            start.register
-                        );
-
-                    }
-
-                    else {
-
-                        ranges.push(
-                            `${start.register} - ${previous.register}`
-                        );
-
-                    }
-
-                }
-
-                else {
-
-                    ranges.push(
-                        start.register
-                    );
-
-                }
-
-
-                start =
-                    current;
-
-                previous =
-                    current;
-
-            }
-
-
-            /* --------------------------------
-               CLOSE FINAL RANGE
-            -------------------------------- */
+        items.sort((a, b) => {
 
             if (
-                start.number !== null &&
-                previous.number !== null
+                a.number === null ||
+                b.number === null
             ) {
-
-                if (
-                    start.number ===
-                    previous.number
-                ) {
-
-                    ranges.push(
-                        start.register
-                    );
-
-                }
-
-                else {
-
-                    ranges.push(
-                        `${start.register} - ${previous.register}`
-                    );
-
-                }
-
-            }
-
-            else {
-
-                ranges.push(
-                    start.register
+                return a.register.localeCompare(
+                    b.register,
+                    undefined,
+                    { numeric: true }
                 );
-
             }
+
+            return a.number - b.number;
+
+        });
+
+        let start = items[0];
+        let previous = items[0];
+
+        for (let i = 1; i < items.length; i++) {
+
+            const current = items[i];
+
+            if (
+                current.number !== null &&
+                previous.number !== null &&
+                current.number === previous.number + 1
+            ) {
+                previous = current;
+                continue;
+            }
+
+            ranges.push(
+                start.number !== null &&
+                previous.number !== null &&
+                start.number !== previous.number
+                    ? `${start.register}-${previous.register}`
+                    : start.register
+            );
+
+            start = current;
+            previous = current;
 
         }
-    );
 
+        ranges.push(
+            start.number !== null &&
+            previous.number !== null &&
+            start.number !== previous.number
+                ? `${start.register}-${previous.register}`
+                : start.register
+        );
 
-    return ranges.join(
-        ", "
-    );
+    });
+
+    return ranges.join(", ");
+
+}
+
+/* ==========================================
+   CLASS LABEL
+========================================== */
+
+function getClassLabel(student) {
+
+    const department =
+        displayDepartment(
+            student?.department
+        ) || "UNKNOWN CLASS";
+
+    const batch =
+        student?.batch?.name ||
+        student?.batch?.batchName ||
+        student?.batch?.code ||
+        student?.batchName ||
+        student?.batchCode ||
+        "";
+
+    return batch
+        ? `${department} - ${batch}`
+        : department;
 
 }
 
@@ -1058,12 +913,7 @@ function generateStudentAllocationPDF() {
         );
 
         return;
-
     }
-
-
-    const roomGroups =
-        groupByRoom();
 
 
     const examName =
@@ -1095,118 +945,188 @@ function generateStudentAllocationPDF() {
         selectedExam?.endTime ||
         "";
 
+/* ==========================================
+   GROUP STUDENTS BY ROOM
+   ========================================== */
 
-    let rows = "";
-
-
-    Object.entries(
-        roomGroups
-    ).forEach(
-        (
-            [room, students]
-        ) => {
-
-            const departments = {};
+const roomGroups = new Map();
 
 
-            students.forEach(
-                student => {
+seating.forEach(student => {
 
-                    const department =
-                        displayDepartment(
-                            student.department
-                        );
-
-
-                    if (
-                        !departments[
-                            department
-                        ]
-                    ) {
-
-                        departments[
-                            department
-                        ] = [];
-
-                    }
+    const room =
+        String(
+            student?.roomNumber ||
+            "Unknown Room"
+        ).trim();
 
 
-                    departments[
-                        department
-                    ].push(
-                        student
+    if (!roomGroups.has(room)) {
+        roomGroups.set(
+            room,
+            []
+        );
+    }
+
+
+    roomGroups
+        .get(room)
+        .push(student);
+
+});
+
+
+/* ==========================================
+   SORT ROOMS
+   ========================================== */
+
+const sortedRooms =
+    [...roomGroups.entries()].sort(
+        ([roomA], [roomB]) =>
+            String(roomA).localeCompare(
+                String(roomB),
+                undefined,
+                {
+                    numeric: true
+                }
+            )
+    );
+
+
+/* ==========================================
+   CREATE TABLE ROWS
+   ========================================== */
+
+let rows = "";
+
+
+sortedRooms.forEach(
+    ([room, roomStudents]) => {
+
+
+        /* ==================================
+           GROUP ONLY THIS ROOM'S STUDENTS
+        ================================== */
+
+        const classGroups =
+            new Map();
+
+
+        roomStudents.forEach(student => {
+
+            const department =
+                displayDepartment(
+                    student?.department
+                ) || "UNKNOWN CLASS";
+
+
+            if (!classGroups.has(department)) {
+
+                classGroups.set(
+                    department,
+                    []
+                );
+
+            }
+
+
+            classGroups
+                .get(department)
+                .push(student);
+
+        });
+
+
+        /* ==================================
+           SORT CLASSES
+        ================================== */
+
+        const sortedClasses =
+            [...classGroups.entries()]
+                .sort(
+                    ([classA], [classB]) =>
+                        String(classA).localeCompare(
+                            String(classB),
+                            undefined,
+                            {
+                                numeric: true
+                            }
+                        )
+                );
+
+
+        let firstRoomRow = true;
+
+
+        /* ==================================
+           CREATE ROW FOR EACH CLASS
+        ================================== */
+
+        sortedClasses.forEach(
+            ([department, studentsInRoom]) => {
+
+
+                /*
+                   IMPORTANT:
+
+                   studentsInRoom contains ONLY
+                   students of this class who are
+                   actually sitting in THIS room.
+                */
+
+
+                const roomStrength =
+                    studentsInRoom.length;
+
+
+                const registerRange =
+                    getRegisterRange(
+                        studentsInRoom
                     );
 
-                }
-            );
 
+                rows += `
+                    <tr>
 
-            let first = true;
-
-
-            Object.entries(
-                departments
-            ).forEach(
-                (
-                    [
-                        department,
-                        departmentStudents
-                    ]
-                ) => {
-
-                    rows += `
-
-                        <tr>
-
-                            ${
-                                first
-                                    ? `
+                        ${
+                            firstRoomRow
+                                ? `
                                     <td
-                                        rowspan="${
-                                            Object.keys(
-                                                departments
-                                            ).length
-                                        }"
+                                        rowspan="${sortedClasses.length}"
                                     >
                                         ${escapeHtml(room)}
                                     </td>
-                                    `
-                                    : ""
-                            }
+                                  `
+                                : ""
+                        }
 
-                            <td>
-                                ${escapeHtml(
-                                    department
-                                )}
-                            </td>
+                        <td>
+                            ${escapeHtml(department)}
+                        </td>
 
-                            <td>
-                                ${escapeHtml(
-                                    getRegisterRange(
-                                        departmentStudents
-                                    )
-                                )}
-                            </td>
+                        <td>
+                            ${escapeHtml(registerRange)}
+                        </td>
 
-                            <td>
-                                ${
-                                    departmentStudents.length
-                                }
-                            </td>
+                        <td>
+                            ${roomStrength}
+                        </td>
 
-                        </tr>
-
-                    `;
+                    </tr>
+                `;
 
 
-                    first = false;
+                firstRoomRow = false;
 
-                }
-            );
+            }
+        );
 
-        }
-    );
+    }
+);
 
+    /* ==========================================
+       OPEN PRINT WINDOW
+       ========================================== */
 
     const printWindow =
         window.open(
@@ -1224,9 +1144,12 @@ function generateStudentAllocationPDF() {
         );
 
         return;
-
     }
 
+
+    /* ==========================================
+       PDF HTML
+       ========================================== */
 
     printWindow.document.write(`
 
@@ -1236,217 +1159,230 @@ function generateStudentAllocationPDF() {
 
 <head>
 
-<title>
-${escapeHtml(examName)}
-- Student Allocation
-</title>
+    <title>
+        ${escapeHtml(examName)}
+        - Student Allocation
+    </title>
 
-<style>
 
-@page {
+    <style>
 
-    size: A4 portrait;
+        @page {
 
-    margin: 15mm;
+            size: A4 portrait;
 
-}
+            margin: 15mm;
 
+        }
 
-body {
 
-    font-family: Arial, sans-serif;
+        body {
 
-    color: #111;
+            font-family:
+                Arial,
+                Helvetica,
+                sans-serif;
 
-}
+            color: #111;
 
+            margin: 0;
 
-.header {
+        }
 
-    text-align: center;
 
-    margin-bottom: 18px;
+        .header {
 
-}
+            text-align: center;
 
+            margin-bottom: 18px;
 
-.college {
+        }
 
-    font-size: 19px;
 
-    font-weight: bold;
+        .college {
 
-}
+            font-size: 19px;
 
+            font-weight: bold;
 
-.exam {
+        }
 
-    font-size: 17px;
 
-    font-weight: bold;
+        .exam {
 
-    margin-top: 8px;
+            font-size: 17px;
 
-}
+            font-weight: bold;
 
+            margin-top: 8px;
 
-.meta {
+        }
 
-    margin-top: 8px;
 
-    line-height: 1.6;
+        .meta {
 
-}
+            margin-top: 8px;
 
+            line-height: 1.6;
 
-table {
+        }
 
-    width: 100%;
 
-    border-collapse: collapse;
+        table {
 
-    margin-top: 20px;
+            width: 100%;
 
-}
+            border-collapse: collapse;
 
+            margin-top: 20px;
 
-th,
-td {
+        }
 
-    border: 1px solid #222;
 
-    padding: 9px;
+        th,
+        td {
 
-    text-align: center;
+            border: 1px solid #222;
 
-    font-size: 13px;
+            padding: 9px;
 
-}
+            text-align: center;
 
+            font-size: 13px;
 
-th {
+        }
 
-    font-weight: bold;
 
-    background: #eeeeee;
+        th {
 
-}
+            font-weight: bold;
 
+            background: #eeeeee;
 
-.footer {
+        }
 
-    margin-top: 25px;
 
-    text-align: right;
+        .footer {
 
-    font-size: 11px;
+            margin-top: 25px;
 
-}
+            text-align: right;
 
+            font-size: 11px;
 
-button {
+        }
 
-    margin-top: 20px;
 
-    padding: 10px 18px;
+        button {
 
-}
+            margin-top: 20px;
 
+            padding: 10px 18px;
 
-@media print {
+        }
 
-    button {
 
-        display: none;
+        @media print {
 
-    }
+            button {
 
-}
+                display: none;
 
-</style>
+            }
+
+        }
+
+    </style>
 
 </head>
 
+
 <body>
 
-<div class="header">
 
-<div class="college">
+    <div class="header">
 
-MALIK DEENAR COLLEGE OF GRADUATE STUDIES SEETHANGOLI
+        <div class="college">
 
-</div>
+            MALIK DEENAR COLLEGE OF GRADUATE STUDIES SEETHANGOLI
 
-<div class="exam">
-
-${escapeHtml(examName)}
-
-</div>
-
-<div class="meta">
-
-<strong>Date:</strong>
-${escapeHtml(examDate)}
-
-&nbsp;&nbsp;
-
-<strong>Session:</strong>
-${escapeHtml(session)}
-
-<br>
-
-<strong>Time:</strong>
-${escapeHtml(startTime)}
--
-${escapeHtml(endTime)}
-
-</div>
-
-</div>
+        </div>
 
 
-<table>
+        <div class="exam">
 
-<thead>
+            ${escapeHtml(examName)}
 
-<tr>
-
-<th>ROOM</th>
-
-<th>CLASS</th>
-
-<th>REGISTER NUMBER</th>
-
-<th>TOTAL STRENGTH</th>
-
-</tr>
-
-</thead>
-
-<tbody>
-
-${rows}
-
-</tbody>
-
-</table>
+        </div>
 
 
-<div class="footer">
+        <div class="meta">
 
-Total Students Allocated:
-<strong>
-${seating.length}
-</strong>
+            <strong>Date:</strong>
+            ${escapeHtml(examDate)}
 
-</div>
+            &nbsp;&nbsp;
+
+            <strong>Session:</strong>
+            ${escapeHtml(session)}
+
+            <br>
+
+            <strong>Time:</strong>
+            ${escapeHtml(startTime)}
+            -
+            ${escapeHtml(endTime)}
+
+        </div>
+
+    </div>
 
 
-<button onclick="window.print()">
+    <table>
 
-Print / Save as PDF
+        <thead>
 
-</button>
+            <tr>
+
+                <th>ROOM(S)</th>
+
+                <th>CLASS</th>
+
+                <th>REGISTER NUMBER</th>
+
+                <th>TOTAL STRENGTH</th>
+
+            </tr>
+
+        </thead>
+
+
+        <tbody>
+
+            ${rows}
+
+        </tbody>
+
+    </table>
+
+
+    <div class="footer">
+
+        Total Students Allocated:
+
+        <strong>
+            ${seating.length}
+        </strong>
+
+    </div>
+
+
+    <button onclick="window.print()">
+
+        Print / Save as PDF
+
+    </button>
+
 
 </body>
 
@@ -1653,8 +1589,8 @@ function generateTeacherAllocationPDF() {
 
             const studentsPerBench =
                 Number(
-                    room?.studentsPerBench ||
-                    3
+                    room?.studentsPerBench || 
+                    0
                 );
 
 
@@ -1721,88 +1657,74 @@ function generateTeacherAllocationPDF() {
             ========================================== */
 
             function renderBench(
-                column,
-                bench
-            ) {
+    column,
+    bench
+) {
 
-                const seatOrder =
-                    studentsPerBench >= 3
-                        ? ["A", "C", "B"]
-                        : studentsPerBench >= 2
-                            ? ["A", "B"]
-                            : ["A"];
-
-
-                let html = "";
+    const seatOrder =
+        studentsPerBench >= 3
+            ? ["A", "C", "B"]
+            : studentsPerBench >= 2
+                ? ["A", "B"]
+                : ["A"];
 
 
-                seatOrder.forEach(
-                    seat => {
-
-                        const student =
-                            getStudentAtSeat(
-                                column,
-                                bench,
-                                seat
-                            );
+    const seatParts = [];
 
 
-                        if (student) {
+    seatOrder.forEach(
+        seat => {
 
-                            const registerNumber =
-                                student.registerNumber ||
-                                student.regNo ||
-                                "";
-
-
-                            html += `
-
-                                <div class="seat-line">
-
-                                    <span class="seat-label">
-                                        ${seat}
-                                    </span>
-
-                                    <span>
-                                        ${escapeHtml(
-                                            registerNumber
-                                        )}
-                                    </span>
-
-                                </div>
-
-                            `;
-
-                        }
-
-                        else {
-
-                            html += `
-
-                                <div class="seat-line empty-seat">
-
-                                    <span class="seat-label">
-                                        ${seat}
-                                    </span>
-
-                                    <span>
-                                        —
-                                    </span>
-
-                                </div>
-
-                            `;
-
-                        }
-
-                    }
+            const student =
+                getStudentAtSeat(
+                    column,
+                    bench,
+                    seat
                 );
 
 
-                return html;
+            const registerNumber =
+                student
+                    ? (
+                        student.registerNumber ||
+                        student.regNo ||
+                        "—"
+                    )
+                    : "—";
 
-            }
 
+            seatParts.push(`
+                <span class="physical-seat">
+                    <span class="seat-label">
+                        ${seat}
+                    </span>
+
+                    <span>
+                        ${escapeHtml(
+                            registerNumber
+                        )}
+                    </span>
+                </span>
+            `);
+
+        }
+    );
+
+
+    return `
+        <div class="bench-line">
+
+            <span class="bench-number">
+                ${bench} -
+            </span>
+
+            ${seatParts.join(
+                '<span class="seat-gap"></span>'
+            )}
+
+        </div>
+    `;
+}
 
             /* ==========================================
                PHYSICAL LAYOUT ROWS
@@ -1830,41 +1752,32 @@ function generateTeacherAllocationPDF() {
 
                 layoutRows += `
 
-                    <tr>
+                <tr>
 
-                        <td class="bench-number">
-                            ${bench}
-                        </td>
+    <td>
+        ${
+            leftExists
+                ? renderBench(
+                    "A",
+                    bench
+                )
+                : "—"
+        }
+    </td>
 
+    <td>
+        ${
+            rightExists
+                ? renderBench(
+                    "B",
+                    bench
+                )
+                : "—"
+        }
+    </td>
 
-                        <td>
+</tr>
 
-                            ${
-                                leftExists
-                                    ? renderBench(
-                                        "A",
-                                        bench
-                                    )
-                                    : "—"
-                            }
-
-                        </td>
-
-
-                        <td>
-
-                            ${
-                                rightExists
-                                    ? renderBench(
-                                        "B",
-                                        bench
-                                    )
-                                    : "—"
-                            }
-
-                        </td>
-
-                    </tr>
 
                 `;
 
@@ -2084,15 +1997,11 @@ function generateTeacherAllocationPDF() {
                             <tr>
 
                                 <th>
-                                    BENCH
+                                    LEFT COLUMN
                                 </th>
 
                                 <th>
-                                    COLUMN A
-                                </th>
-
-                                <th>
-                                    COLUMN B
+                                    RIGHT COLUMN
                                 </th>
 
                             </tr>
@@ -2111,20 +2020,24 @@ function generateTeacherAllocationPDF() {
 
                     <div class="note">
 
-                        <strong>
-                            Seating Position:
-                        </strong>
+    <strong>
+        Seating Position:
+    </strong>
 
-                        A and B are the normal physical
-                        seating positions.
+    ${
+        studentsPerBench >= 3
+            ? "Each bench has three physical positions: A, C (middle), and B."
+            : studentsPerBench === 2
+                ? "Each bench has two physical positions: A and B."
+                : studentsPerBench === 1
+                    ? "Each bench has one physical position: A."
+                    : "Physical bench capacity is not configured."
+    }
 
-                        ${
-                            studentsPerBench >= 3
-                                ? "C is the middle physical position for rooms configured for three students per bench."
-                                : "This room is configured for two students per bench, so C is not used."
-                        }
+    Students sharing the same bench are assigned
+    different examination papers.
 
-                    </div>
+</div>
 
 
                     <div class="signature-area">
@@ -2380,48 +2293,61 @@ function generateTeacherAllocationPDF() {
                 }
 
 
-                .layout-table th:first-child,
-                .layout-table td:first-child {
-
-                    width: 10%;
-
-                }
-
-
-                .layout-table th:nth-child(2),
-                .layout-table th:nth-child(3) {
-
-                    width: 45%;
-
-                }
+             .layout-table th:first-child,
+.layout-table td:first-child,
+.layout-table th:nth-child(2),
+.layout-table td:nth-child(2) {
+    width: 50%;
+}   
 
 
-                .bench-number {
+                .bench-line {
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+    white-space: nowrap;
+}
 
-                    font-size: 13px;
 
-                    font-weight: bold;
+.bench-number {
+    display: inline-block;
+    min-width: 28px;
+    font-weight: bold;
+}
 
-                }
+
+.physical-seat {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 118px;
+}
 
 
-                .seat-line {
+.seat-label {
+    font-weight: bold;
+}
 
-                    display: flex;
 
-                    align-items: center;
+.seat-gap {
+    width: 10px;
+}
 
-                    justify-content: center;
+    display: flex;
 
-                    gap: 8px;
+    align-items: center;
 
-                    padding: 3px 0;
+    justify-content: flex-start;
 
-                    border-bottom: 1px dotted #aaa;
+    gap: 10px;
 
-                    font-size: 11px;
+    padding: 5px 8px;
 
-                }
+    border-bottom: 1px dotted #aaa;
+
+    font-size: 11px;
+
+}
 
 
                 .seat-line:last-child {
@@ -2429,6 +2355,18 @@ function generateTeacherAllocationPDF() {
                     border-bottom: none;
 
                 }
+
+                .bench-box {
+
+    width: 100%;
+
+    border: 1px solid #333;
+
+    padding: 2px 0;
+
+    margin: 2px 0;
+
+}
 
 
                 .seat-label {

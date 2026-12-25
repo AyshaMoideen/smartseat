@@ -8,15 +8,20 @@ const {
     deleteRoom
 } = require("../controllers/roomController");
 
-const  protect  = require("../middleware/authMiddleware");
+const protect = require("../middleware/authMiddleware");
+const { authorize } = require("../middleware/authMiddleware");
 
-// Protect all routes
+// All routes require authentication
 router.use(protect);
 
-// Routes
-router.post("/", addRoom);
+// Admin and Teacher can view rooms
 router.get("/", getRooms);
-router.put("/:id", updateRoom);
-router.delete("/:id", deleteRoom);
+
+// Only Admin can manage rooms
+router.post("/", authorize("Admin"), addRoom);
+
+router.put("/:id", authorize("Admin"), updateRoom);
+
+router.delete("/:id", authorize("Admin"), deleteRoom);
 
 module.exports = router;

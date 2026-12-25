@@ -163,27 +163,19 @@ async function loadStudentBatches() {
             /* ==========================================
                ADD STUDENT MODAL
             ========================================== */
+const studentOption =
+    document.createElement("option");
 
-            const studentOption =
-                document.createElement("option");
+studentOption.value =
+    batch._id;
 
-            studentOption.value =
-                batch._id;
+studentOption.textContent =
+    `${batch.batchName} (${batch.prefix})`;
 
-            studentOption.textContent =
-                `${batch.batchName} (${batch.prefix})`;
+studentOption.dataset.prefix =
+    batch.prefix;
 
-            studentOption.dataset.prefix =
-                batch.prefix;
-
-            studentOption.value = batch._id;
-            studentOption.textContent =
-                 `${batch.batchName} (${batch.prefix})`;
-
-            studentOption.dataset.prefix =
-                batch.prefix;               
-
-
+studentBatch.appendChild(studentOption);
             /* ==========================================
                BATCH FILTER
             ========================================== */
@@ -221,10 +213,13 @@ async function loadStudentBatches() {
                     document.createElement("option");
 
                 assignOption.value =
-                    batch._id;
+    batch._id;
 
-                assignOption.textContent =
-                    batch.batchName;
+assignOption.textContent =
+    `${batch.batchName} (${batch.prefix})`;
+
+assignOption.dataset.prefix =
+    batch.prefix;
 
                 assignBatchSelect.appendChild(
                     assignOption
@@ -675,6 +670,11 @@ function renderStudents(data = students) {
 
 function generateRegisterNumber() {
 
+        /* Do not regenerate register number while editing */
+    if (editIndex !== -1) {
+        return;
+    }
+
     const regNoInput =
         document.getElementById("regNo");
 
@@ -920,7 +920,8 @@ if (saveStudentBtn) {
                 !regNo ||
                 !name ||
                 !department ||
-                !semester
+                !semester ||
+                !studentBatch?.value
             ) {
 
                 AlertManager.warning(
@@ -1177,122 +1178,149 @@ if (saveStudentBtn) {
 /* =========================================================
    EDIT STUDENT
    ========================================================= */
+window.editStudent = async function(index) {
 
-window.editStudent = function(index) {
-
-    const student =
-        students[index];
-
+    const student = students[index];
 
     if (!student) {
-
         AlertManager.error(
             "Student Not Found",
             "Unable to find selected student."
         );
-
         return;
     }
 
-
     editIndex = index;
-
 
     const regNo =
         document.getElementById("regNo");
 
     const studentName =
-        document.getElementById(
-            "studentName"
-        );
+        document.getElementById("studentName");
 
     const department =
-        document.getElementById(
-            "department"
-        );
+        document.getElementById("department");
 
     const semester =
-        document.getElementById(
-            "semester"
-        );
+        document.getElementById("semester");
 
     const batch =
-    document.getElementById("studentBatch");
+        document.getElementById("studentBatch");
 
+
+    /* ==========================================
+       LOAD BATCH OPTIONS BEFORE EDITING
+    ========================================== */
+
+    await loadStudentBatches();
+
+
+    /* ==========================================
+       RESTORE EXISTING STUDENT DETAILS
+    ========================================== */
 
     if (regNo) {
-
         regNo.value =
             student.registerNumber || "";
-
     }
-
 
     if (studentName) {
-
         studentName.value =
             student.name || "";
-
     }
-
 
     if (department) {
-
         department.value =
             student.department || "";
-
     }
-
 
     if (semester) {
-
         semester.value =
             student.semester || "";
-
     }
+
+
+    /* ==========================================
+       RESTORE STUDENT BATCH
+    ========================================== */
 
     if (batch) {
 
-    batch.value =
-        student.batch?._id ||
-        student.batch ||
-        "";
+        const batchId =
+            student.batch?._id ||
+            student.batch ||
+            "";
 
+        const batchName =
+            student.batch?.batchName ||
+            student.batchName ||
+            "";
+
+        /* Try batch ID first */
+        const idOption =
+            [...batch.options].find(
+                option =>
+                    option.value === String(batchId)
+            );
+
+        if (idOption) {
+
+            batch.value =
+                idOption.value;
+
+        } else if (batchName) {
+
+            /* Try batch name as fallback */
+            const nameOption =
+                [...batch.options].find(
+                    option =>
+                        option.textContent
+                            .toLowerCase()
+                            .includes(
+                                batchName.toLowerCase()
+                            )
+                );
+
+            if (nameOption) {
+                batch.value =
+                    nameOption.value;
+            }
+        }
     }
 
 
-    const title =
-        document.querySelector(
-            ".modal-title"
-        );
+    /* ==========================================
+       EDIT MODE UI
+    ========================================== */
 
+    const title =
+        document.querySelector(".modal-title");
 
     if (title) {
-
         title.innerHTML = `
             <i class="bi bi-pencil-square"></i>
             Edit Student
         `;
-
     }
 
 
     if (saveStudentBtn) {
-
         saveStudentBtn.innerHTML = `
             <i class="bi bi-pencil-fill"></i>
             Update Student
         `;
-
     }
 
+
+    /* ==========================================
+       SHOW MODAL
+    ========================================== */
 
     if (studentModal) {
         studentModal.show();
     }
 
 };
-
 
 /* =========================================================
    DELETE STUDENT
@@ -1515,11 +1543,16 @@ function applyStudentFilters() {
             ========================== */
 
             const matchesDepartment =
-
-                departmentValue === "" ||
-
-                department ===
-                    departmentValue;
+    departmentValue === "" ||
+    department === departmentValue ||
+    (
+        departmentValue === "ba.eng" &&
+        department === "ba english"
+    ) ||
+    (
+        departmentValue === "ba english" &&
+        department === "ba.eng"
+    );
 
 
             /* ==========================
@@ -2072,8 +2105,8 @@ if (uploadExcelBtn && excelFile) {
 */
 
 const selectedBatchOption =
-    studentBatch?.options[
-        studentBatch.selectedIndex
+    assignBatchSelect?.options[
+        assignBatchSelect.selectedIndex
     ];
 
 const selectedBatchId =
@@ -2993,10 +3026,10 @@ if (assignBatchBtn) {
         "click",
         async () => {
 
-            const batchId =
-                assignBatchSelect?.value || "";
+            let batchId =
+    assignBatchSelect?.value || "";
 
-            if (!batchId) {
+if (!batchId) {
 
                 AlertManager.warning(
                     "Select Batch",
@@ -3079,6 +3112,24 @@ if (assignBatchBtn) {
                 return;
 
             }
+
+            // Re-read the selected batch after confirmation
+batchId = assignBatchSelect?.value || "";
+
+console.log(
+    "Selected batch before assignment:",
+    batchId
+);
+
+if (!batchId) {
+
+    AlertManager.warning(
+        "Select Batch",
+        "Please select a batch first."
+    );
+
+    return;
+}
 
 
             /* ==========================================

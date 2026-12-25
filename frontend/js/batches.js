@@ -12,6 +12,7 @@
 let batches = [];
 
 let editingBatchId = null;
+let showArchivedBatches = false;
 
 const API_URL = "http://localhost:5000/api/batches";
 
@@ -164,7 +165,7 @@ async function loadBatches() {
 
     try {
 
-        const response = await fetch(API_URL, {
+        const response = await fetch(`${API_URL}${showArchivedBatches ? "?archivedOnly=true" : ""}`, {
 
             method: "GET",
 
@@ -320,15 +321,11 @@ function renderBatches(data = batches) {
                 <td>
 
                     ${
-                        batch.isActive
-
-                        ?
-
-                        '<span class="badge bg-success">Active</span>'
-
-                        :
-
-                        '<span class="badge bg-danger">Inactive</span>'
+                        batch.isArchived
+                            ? '<span class="badge bg-dark">Archived</span>'
+                            : batch.isActive
+                                ? '<span class="badge bg-success">Active</span>'
+                                : '<span class="badge bg-danger">Inactive</span>'
                     }
 
                 </td>
@@ -336,61 +333,20 @@ function renderBatches(data = batches) {
 
                 <!-- Actions -->
 
-               <td>
-
-    <!-- Edit -->
-
-    <button
-        class="btn btn-warning btn-sm me-2"
-        onclick="editBatch('${batch._id}')"
-        title="Edit Batch">
-
-        <i class="bi bi-pencil-fill"></i>
-
-    </button>
-
-
-    <!-- Next Semester -->
-
-    <button
-        class="btn btn-primary btn-sm me-2"
-        onclick="moveToNextSemester('${batch._id}')"
-        title="Move to Next Semester"
-        ${batch.currentSemester >= 6 ? "disabled" : ""}>
-
-        <i class="bi bi-arrow-right-circle-fill"></i>
-
-    </button>
-
-
-    <!-- Activate / Deactivate -->
-
-    <button
-        class="btn ${batch.isActive ? "btn-secondary" : "btn-success"} btn-sm me-2"
-        onclick="toggleBatchStatus('${batch._id}')"
-        title="${batch.isActive ? "Deactivate Batch" : "Activate Batch"}">
-
-        <i class="bi ${
-            batch.isActive
-                ? "bi-toggle-on"
-                : "bi-toggle-off"
-        }"></i>
-
-    </button>
-
-
-    <!-- Delete -->
-
-    <button
-        class="btn btn-danger btn-sm"
-        onclick="deleteBatch('${batch._id}')"
-        title="Delete Batch">
-
-        <i class="bi bi-trash-fill"></i>
-
-    </button>
-
-</td> 
+                <td>
+                    ${batch.isArchived ? `
+                        <span class="badge bg-dark me-2">Archived</span>
+                        <button class="btn btn-success btn-sm" onclick="restoreBatch('${batch._id}')" title="Restore Batch">
+                            <i class="bi bi-arrow-counterclockwise"></i> Restore
+                        </button>
+                    ` : `
+                        <button class="btn btn-warning btn-sm me-1" onclick="editBatch('${batch._id}')" title="Edit Batch"><i class="bi bi-pencil-fill"></i></button>
+                        <button class="btn btn-primary btn-sm me-1" onclick="moveToNextSemester('${batch._id}')" title="Move to Next Semester" ${batch.currentSemester >= 6 ? "disabled" : ""}><i class="bi bi-arrow-right-circle-fill"></i></button>
+                        <button class="btn ${batch.isActive ? "btn-secondary" : "btn-success"} btn-sm me-1" onclick="toggleBatchStatus('${batch._id}')" title="${batch.isActive ? "Deactivate Batch" : "Activate Batch"}"><i class="bi ${batch.isActive ? "bi-toggle-on" : "bi-toggle-off"}"></i></button>
+                        <button class="btn btn-outline-warning btn-sm me-1" onclick="archiveBatch('${batch._id}')" title="Archive Passed-out Batch"><i class="bi bi-archive"></i></button>
+                        <button class="btn btn-danger btn-sm" onclick="deleteBatch('${batch._id}')" title="Delete Incorrect Batch"><i class="bi bi-trash-fill"></i></button>
+                    `}
+                </td>
 
             </tr>
 
@@ -485,9 +441,17 @@ document.getElementById(
 document.addEventListener(
     "DOMContentLoaded",
     () => {
-
+        const toggleArchivedBtn = document.getElementById("toggleArchivedBtn");
+        if (toggleArchivedBtn) {
+            toggleArchivedBtn.addEventListener("click", async () => {
+                showArchivedBatches = !showArchivedBatches;
+                toggleArchivedBtn.innerHTML = showArchivedBatches
+                    ? '<i class="bi bi-arrow-left"></i> View Active Batches'
+                    : '<i class="bi bi-archive"></i> View Archived Batches';
+                await loadBatches();
+            });
+        }
         loadBatches();
-
     }
 );
 
@@ -1169,6 +1133,42 @@ async function toggleBatchStatus(batchId) {
    DELETE BATCH
 ========================================== */
 
+async function archiveBatch(batchId) {
+    const batch = batches.find(item => String(item._id) === String(batchId));
+    if (!batch) return AlertManager.error("Batch Not Found", "Unable to find the selected batch.");
+    const result = await Swal.fire({
+        title: "Archive passed-out batch?",
+        html: `<p><strong>${batch.batchName}</strong> will be hidden from new examination setup.</p><p>Student records and examination history will be preserved. You can restore it later.</p>`,
+        icon: "question", showCancelButton: true, confirmButtonText: "Archive Batch", cancelButtonText: "Cancel"
+    });
+    if (!result.isConfirmed) return;
+    try {
+        const response = await fetch(`${API_URL}/${batchId}/archive`, { method: "PUT", headers: { Authorization: `Bearer ${token}` } });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || "Unable to archive batch.");
+        AlertManager.success("Batch Archived", data.message);
+        await loadBatches();
+    } catch (error) {
+        AlertManager.error("Archive Failed", error.message || "Unable to connect to the server.");
+    }
+}
+
+async function restoreBatch(batchId) {
+    const batch = batches.find(item => String(item._id) === String(batchId));
+    if (!batch) return AlertManager.error("Batch Not Found", "Unable to find the selected batch.");
+    const result = await Swal.fire({ title: "Restore batch?", text: `${batch.batchName} will become active and available for new examination setup.`, icon: "question", showCancelButton: true, confirmButtonText: "Restore Batch" });
+    if (!result.isConfirmed) return;
+    try {
+        const response = await fetch(`${API_URL}/${batchId}/restore`, { method: "PUT", headers: { Authorization: `Bearer ${token}` } });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || "Unable to restore batch.");
+        AlertManager.success("Batch Restored", data.message);
+        await loadBatches();
+    } catch (error) {
+        AlertManager.error("Restore Failed", error.message || "Unable to connect to the server.");
+    }
+}
+
 async function deleteBatch(batchId) {
 
     const batch =
@@ -1193,30 +1193,14 @@ async function deleteBatch(batchId) {
     ====================================== */
 
     const result = await Swal.fire({
-
-        title: "Delete Batch?",
-
-        html: `
-            <p>
-                Are you sure you want to delete
-                <strong>${batch.batchName}</strong>?
-            </p>
-
-            <p class="text-danger mb-0">
-                This action cannot be undone.
-            </p>
-        `,
-
-        icon: "warning",
-
-        showCancelButton: true,
-
-        confirmButtonText: "Yes, Delete",
-
-        cancelButtonText: "Cancel",
-
+        title: "Permanently delete incorrect batch?",
+        html: `<p>This deletes <strong>${batch.batchName}</strong> and its active student records.</p><p class="text-danger">Historical examination and nominal-roll snapshots are preserved. This cannot be undone.</p><p>Type the exact batch name to confirm:</p>`,
+        input: "text",
+        inputPlaceholder: batch.batchName,
+        inputValidator: value => value === batch.batchName ? undefined : "Enter the exact batch name.",
+        icon: "warning", showCancelButton: true,
+        confirmButtonText: "Delete Batch Permanently", cancelButtonText: "Cancel",
         confirmButtonColor: "#dc3545"
-
     });
 
 
@@ -1244,12 +1228,10 @@ async function deleteBatch(batchId) {
                 method: "DELETE",
 
                 headers: {
-
-                    "Authorization":
-                        `Bearer ${token}`
-
-                }
-
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${token}`
+                },
+                body: JSON.stringify({ confirmBatchName: result.value })
             }
         );
 

@@ -318,19 +318,48 @@ const assignStudentsToBatch = async (req, res) => {
 
         }
 
+        const unassignedCount = await Student.countDocuments({
+    batch: null
+});
+
+console.log("UNASSIGNED IN MONGODB:", unassignedCount);
+
+const allStudentsSample = await Student.find({})
+    .select("registerNumber batch")
+    .limit(5);
+
+console.log("STUDENT SAMPLE:", allStudentsSample);
+const rawUnassignedCount =
+    await Student.collection.countDocuments({
+        batch: ""
+    });
+
+console.log(
+    "RAW STUDENTS WITH EMPTY STRING BATCH:",
+    rawUnassignedCount
+);
+
+const batchTypes = await Student.collection.aggregate([
+    {
+        $group: {
+            _id: { $type: "$batch" },
+            count: { $sum: 1 }
+        }
+    }
+]).toArray();
+
+console.log("BATCH FIELD TYPES:", batchTypes);
+
         const result = await Student.updateMany(
-
-            {
-                batch: null
-            },
-
-            {
-                $set: {
-                    batch: batch._id
-                }
-            }
-
-        );
+    {
+        batch: null
+    },
+    {
+        $set: {
+            batch: batch._id
+        }
+    }
+);
 
         res.status(200).json({
 
@@ -366,6 +395,96 @@ const assignStudentsToBatch = async (req, res) => {
     }
 
 };
+
+const deleteStudentsWithInvalidBatch = async (req, res) => {
+
+    try {
+
+        const Batch = require("../models/Batch");
+
+        // Get IDs of all currently valid batches
+        const validBatches = await Batch.find({}, "_id");
+
+        const validBatchIds =
+            validBatches.map(batch => batch._id);
+
+        // Find students whose batch does NOT exist
+        const invalidFilter = {
+            batch: {
+                $nin: validBatchIds,
+                $ne: null
+            }
+        };
+
+        const invalidCount =
+            await Student.countDocuments(invalidFilter);
+
+        console.log(
+            "INVALID BATCH STUDENTS:",
+            invalidCount
+        );
+
+        // SAFETY CHECK
+        // We expect exactly 306 students.
+        if (invalidCount !== 306) {
+
+            return res.status(400).json({
+
+                success: false,
+
+                message:
+                    `Safety check stopped deletion. Found ${invalidCount} invalid students instead of 306.`,
+
+                invalidCount
+
+            });
+
+        }
+
+        // Delete ONLY the invalid-batch students
+        const result =
+            await Student.deleteMany(invalidFilter);
+
+        console.log(
+            "INVALID STUDENTS DELETED:",
+            result.deletedCount
+        );
+
+        return res.status(200).json({
+
+            success: true,
+
+            message:
+                "Invalid-batch students deleted successfully.",
+
+            deletedCount:
+                result.deletedCount
+
+        });
+
+    }
+
+    catch (error) {
+
+        console.error(
+            "Delete invalid batch students error:",
+            error
+        );
+
+        return res.status(500).json({
+
+            success: false,
+
+            message:
+                error.message ||
+                "Failed to delete invalid-batch students."
+
+        });
+
+    }
+
+};
+
 // =======================================
 // FIX REGISTER PREFIX FOR A BATCH
 // =======================================
@@ -527,6 +646,8 @@ const fixBatchRegisterPrefixes = async (req, res) => {
     }
 
 };
+
+
 // =======================================
 // EXPORT CONTROLLERS
 // =======================================
@@ -538,6 +659,8 @@ module.exports = {
     updateStudent,
     deleteStudent,
     assignStudentsToBatch,
-    fixBatchRegisterPrefixes
+    fixBatchRegisterPrefixes,
+    deleteStudentsWithInvalidBatch
 
 };
+

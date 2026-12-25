@@ -8,7 +8,7 @@
 <meta name="viewport"
 content="width=device-width, initial-scale=1.0">
 
-<title>Additional Entries | SmartSeat</title>
+<title> Supplementary | SmartSeat</title>
 
 <!-- Bootstrap -->
 
@@ -54,13 +54,13 @@ HEADER
 
 <h2>
 
-Additional Entries Management
+Supplementary Management
 
 </h2>
 
 <p>
 
-Add, remove and manage additional students for an examination.
+Upload and manage supplementary examination nominal rolls.
 
 </p>
 
@@ -72,7 +72,7 @@ class="btn btn-primary">
 
 <i class="bi bi-file-earmark-excel-fill"></i>
 
-Upload Excel
+Upload PDF
 
 </button>
 
@@ -168,7 +168,7 @@ UPLOAD CARD
 
 <i class="bi bi-cloud-arrow-up-fill"></i>
 
-Import Additional Students
+Upload Supplementary Nominal Roll
 
 </h4>
 
@@ -176,25 +176,23 @@ Import Additional Students
 
 <div class="row">
 
-<div class="col-md-4 mb-3">
+<div class="col-md-12 mb-3">
 
-<label>
+    <label class="form-label">
+        Examination Session
+    </label>
 
-Select Exam
+    <input
+        type="text"
+        class="form-control"
+        value="Automatically extracted from nominal roll PDF"
+        disabled
+    >
 
-</label>
-
-<select
-id="examSelect"
-class="form-select">
-
-<option value="">
-
-Choose Examination
-
-</option>
-
-</select>
+    <small class="text-muted">
+        No examination selection is required. Session details
+        will be extracted automatically from the uploaded PDF.
+    </small>
 
 </div>
 
@@ -202,15 +200,15 @@ Choose Examination
 
 <label>
 
-Choose Excel File
+Choose Nominal Roll PDF
 
 </label>
 
 <input
-type="file"
-id="excelFiles"
-multiple
-accept=".xlsx,.xls">
+    type="file"
+    id="excelFiles"
+    accept=".pdf,application/pdf"
+    multiple>
 
 </div>
 
@@ -224,7 +222,7 @@ class="btn btn-success">
 
 <i class="bi bi-upload"></i>
 
-Import Students
+Process PDF
 
 </button>
 
@@ -376,12 +374,9 @@ placeholder="Search Register Number, Student Name or Department">
 
         <div class="col-md-3">
 
-            <h3 id="summaryExam">
-
-                -
-
+            <h3 id="summaryExam" class="summary-exam-name">
+                 -
             </h3>
-
             <p>
 
                 Current Exam

@@ -26,6 +26,28 @@ const seatingAllocationSchema = new mongoose.Schema(
             default: null
         },
 
+        // Snapshot fields: historical seating must not depend on live records.
+        studentType: {
+            type: String,
+            enum: ["Regular", "Supplementary"],
+            default: "Regular"
+        },
+
+        batchName: {
+            type: String,
+            default: ""
+        },
+
+        paperCode: {
+            type: String,
+            default: ""
+        },
+
+        paperName: {
+            type: String,
+            default: ""
+        },
+
         roomId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Room",
@@ -104,6 +126,26 @@ const seatingSchema = new mongoose.Schema(
         generatedAt: {
             type: Date,
             default: Date.now
+        },
+
+        // New plans can be regenerated; previous versions are preserved
+        // in SeatingRevision before replacing the current draft.
+        status: {
+            type: String,
+            enum: ["Draft", "Final", "Completed"],
+            default: "Draft"
+        },
+
+        version: {
+            type: Number,
+            default: 1,
+            min: 1
+        },
+
+        examType: {
+            type: String,
+            enum: ["Internal", "Semester"],
+            default: null
         }
     },
     {

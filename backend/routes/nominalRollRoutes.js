@@ -1,64 +1,35 @@
 const express = require("express");
-
-const router =
-    express.Router();
+const router = express.Router();
 
 const {
-
     getNominalRoll,
     saveNominalRoll,
     deleteStudent,
     clearNominalRoll
+} = require("../controllers/nominalRollController");
 
-} =
-    require("../controllers/nominalRollController");
+const protect = require("../middleware/authMiddleware");
+const { authorize } = require("../middleware/authMiddleware");
 
-const protect =
-    require("../middleware/authMiddleware");
+// All routes require authentication
+router.use(protect);
 
+// Admin and Teacher can view nominal rolls
+router.get("/:examId", getNominalRoll);
 
-// ==========================================
-// GET NOMINAL ROLL
-// ==========================================
-
-router.get(
-    "/:examId",
-    protect,
-    getNominalRoll
-);
-
-
-// ==========================================
-// SAVE NOMINAL ROLL
-// ==========================================
-
-router.post(
-    "/",
-    protect,
-    saveNominalRoll
-);
-
-
-// ==========================================
-// DELETE STUDENT
-// ==========================================
+// Only Admin can modify nominal rolls
+router.post("/", authorize("Admin"), saveNominalRoll);
 
 router.delete(
     "/:examId/student/:regNo",
-    protect,
+    authorize("Admin"),
     deleteStudent
 );
 
-
-// ==========================================
-// CLEAR ROLL
-// ==========================================
-
 router.delete(
     "/:examId",
-    protect,
+    authorize("Admin"),
     clearNominalRoll
 );
-
 
 module.exports = router;

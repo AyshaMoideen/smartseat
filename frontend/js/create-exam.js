@@ -1,62 +1,155 @@
 // ==========================================
 // SmartSeat - Create Examination
+// Multi-Batch / Multi-Semester Version
 // ==========================================
 
 console.log("Create Exam JS Loaded");
 
-const API_URL = "http://localhost:5000/api/exams";
+
+// ==========================================
+// API
+// ==========================================
+
+const API_BASE =
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1"
+        ? "http://localhost:5000"
+        : "";
+
+const API_URL = `${API_BASE}/api/exams`;
+const BATCH_API_URL = `${API_BASE}/api/batches`;
 
 let exams = [];
+let batches = [];
 
 
 // ==========================================
-// AVAILABLE DEPARTMENTS
+// DEPARTMENTS
 // ==========================================
 
 const DEPARTMENTS = [
     "BBA.TTM",
     "BBA.AVH",
-    "BCOM.CA/CP",
+    "BBA.HA",
+    "BCOM.CA",
+    "BCOM.CP",
     "BCA",
     "BA.ENG"
 ];
+
+const SUPPLEMENTARY_DEPARTMENTS = [
+    "BCOM",
+    "BCOM.CA",
+    "BCOM.CP",
+    "BBA.TTM",
+    "BBA.AVH",
+    "BCA",
+    "BA.ENG"
+];
+
+const SEMESTERS = [1, 2, 3, 4, 5, 6];
 
 
 // ==========================================
 // DOM READY
 // ==========================================
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
 
     console.log("Create Exam Page Loaded");
 
-    loadExams();
+    await loadBatches();
+
+    await loadExams();
+
+    initializeBatchSemesterRows();
 
     initializeDepartmentRows();
 
+    const examTypeSelect = document.getElementById("examType");
+const addSupplementaryPaperBtn = document.getElementById(
+    "addSupplementaryPaperBtn"
+);
+
+if (examTypeSelect) {
+    examTypeSelect.addEventListener(
+        "change",
+        handleExamTypeChange
+    );
+}
+
+if (addSupplementaryPaperBtn) {
+    addSupplementaryPaperBtn.addEventListener(
+        "click",
+        addSupplementaryPaperRow
+    );
+}
+
+    const addBatchSemesterBtn =
+        document.getElementById("addBatchSemesterBtn");
+
+    if (addBatchSemesterBtn) {
+
+        addBatchSemesterBtn.addEventListener(
+            "click",
+            () => {
+
+                createBatchSemesterRow();
+
+                refreshSubjectBatchSemesterOptions();
+
+            }
+        );
+
+    }
+
+
     document
         .getElementById("addDepartmentBtn")
-        .addEventListener("click", addDepartmentRow);
+        .addEventListener(
+            "click",
+            addDepartmentRow
+        );
+
 
     document
         .getElementById("saveExamBtn")
-        .addEventListener("click", saveExam);
+        .addEventListener(
+            "click",
+            saveExam
+        );
+
 
     document
         .getElementById("searchExam")
-        .addEventListener("input", searchExams);
+        .addEventListener(
+            "input",
+            searchExams
+        );
+
 
     document
         .getElementById("exportExamBtn")
-        .addEventListener("click", exportExams);
+        .addEventListener(
+            "click",
+            exportExams
+        );
+
 
     document
         .getElementById("clearExamBtn")
-        .addEventListener("click", clearAllExams);
+        .addEventListener(
+            "click",
+            clearAllExams
+        );
+
 
     document
         .getElementById("clearExamBtnBottom")
-        .addEventListener("click", clearAllExams);
+        .addEventListener(
+            "click",
+            clearAllExams
+        );
 
 });
 
@@ -81,14 +174,431 @@ function getHeaders() {
     const token = getToken();
 
     return {
+
         "Content-Type": "application/json",
 
         ...(token
             ? {
-                Authorization: `Bearer ${token}`
+                Authorization:
+                    `Bearer ${token}`
             }
             : {})
+
     };
+
+}
+
+
+// ==========================================
+// ESCAPE HTML
+// ==========================================
+
+function escapeHTML(value) {
+
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+
+}
+
+
+// ==========================================
+// LOAD BATCHES
+// ==========================================
+
+async function loadBatches() {
+
+    try {
+
+        const response =
+            await fetch(
+                BATCH_API_URL,
+                {
+                    method: "GET",
+                    headers: getHeaders()
+                }
+            );
+
+
+        const data =
+            await response.json();
+
+
+        if (!response.ok) {
+
+            throw new Error(
+                data.message ||
+                "Unable to load batches."
+            );
+
+        }
+
+
+        if (Array.isArray(data)) {
+
+            batches = data;
+
+        }
+
+        else if (
+            Array.isArray(data.batches)
+        ) {
+
+            batches = data.batches;
+
+        }
+
+        else if (
+            Array.isArray(data.data)
+        ) {
+
+            batches = data.data;
+
+        }
+
+        else {
+
+            batches = [];
+
+        }
+
+
+        console.log(
+            "Batches loaded:",
+            batches
+        );
+
+    }
+
+    catch (error) {
+
+        console.error(
+            "Load batches error:",
+            error
+        );
+
+
+        Swal.fire(
+            "Unable to Load Batches",
+            error.message,
+            "error"
+        );
+
+    }
+
+}
+
+
+// ==========================================
+// BATCH NAME
+// ==========================================
+
+function getBatchName(batchId) {
+
+    const batch =
+        batches.find(
+            item =>
+                String(item._id) ===
+                String(batchId)
+        );
+
+
+    return batch
+        ? batch.batchName
+        : "Unknown Batch";
+
+}
+
+
+// ==========================================
+// INITIAL BATCH / SEMESTER ROW
+// ==========================================
+
+function initializeBatchSemesterRows() {
+
+    const container =
+        document.getElementById(
+            "participatingBatchSemesterContainer"
+        );
+
+
+    if (!container) return;
+
+
+    container.innerHTML = "";
+
+
+    createBatchSemesterRow();
+
+}
+
+
+// ==========================================
+// CREATE BATCH / SEMESTER ROW
+// ==========================================
+
+function createBatchSemesterRow(
+    selectedBatch = "",
+    selectedSemester = ""
+) {
+
+    const container =
+        document.getElementById(
+            "participatingBatchSemesterContainer"
+        );
+
+
+    if (!container) return;
+
+
+    const row =
+        document.createElement("div");
+
+
+    row.className =
+        "row g-2 align-items-end mb-2 participating-batch-semester-row";
+
+
+    row.innerHTML = `
+
+        <div class="col-md-5">
+
+            <label class="form-label">
+                Batch
+            </label>
+
+            <select
+                class="form-select participating-batch">
+
+                <option value="">
+                    Select Batch
+                </option>
+
+                ${batches.map(batch => `
+
+                    <option
+                        value="${escapeHTML(batch._id)}"
+                        ${
+                            String(selectedBatch) ===
+                            String(batch._id)
+                                ? "selected"
+                                : ""
+                        }>
+
+                        ${escapeHTML(
+                            batch.batchName
+                        )}
+
+                    </option>
+
+                `).join("")}
+
+            </select>
+
+        </div>
+
+
+        <div class="col-md-5">
+
+            <label class="form-label">
+                Semester
+            </label>
+
+            <select
+                class="form-select participating-semester">
+
+                <option value="">
+                    Select Semester
+                </option>
+
+                ${SEMESTERS.map(semester => `
+
+                    <option
+                        value="${semester}"
+                        ${
+                            Number(selectedSemester) ===
+                            semester
+                                ? "selected"
+                                : ""
+                        }>
+
+                        Semester ${semester}
+
+                    </option>
+
+                `).join("")}
+
+            </select>
+
+        </div>
+
+
+        <div class="col-md-2">
+
+            <button
+                type="button"
+                class="btn btn-outline-danger w-100 remove-batch-semester-btn">
+
+                <i class="bi bi-trash"></i>
+
+            </button>
+
+        </div>
+
+    `;
+
+
+    container.appendChild(row);
+
+
+    row
+        .querySelector(
+            ".remove-batch-semester-btn"
+        )
+        .addEventListener(
+            "click",
+            () => {
+
+                const rows =
+                    document.querySelectorAll(
+                        ".participating-batch-semester-row"
+                    );
+
+
+                if (rows.length === 1) {
+
+                    Swal.fire(
+                        "Cannot Remove",
+                        "At least one batch and semester is required.",
+                        "warning"
+                    );
+
+                    return;
+
+                }
+
+
+                row.remove();
+
+                refreshSubjectBatchSemesterOptions();
+
+            }
+        );
+
+
+    row
+        .querySelector(
+            ".participating-batch"
+        )
+        .addEventListener(
+            "change",
+            refreshSubjectBatchSemesterOptions
+        );
+
+
+    row
+        .querySelector(
+            ".participating-semester"
+        )
+        .addEventListener(
+            "change",
+            refreshSubjectBatchSemesterOptions
+        );
+
+}
+
+
+// ==========================================
+// GET PARTICIPATING BATCH / SEMESTERS
+// ==========================================
+
+function getParticipatingSemesters() {
+
+    const rows =
+        document.querySelectorAll(
+            ".participating-batch-semester-row"
+        );
+
+
+    const result = [];
+
+
+    rows.forEach(row => {
+
+        const batch =
+            row.querySelector(
+                ".participating-batch"
+            )?.value || "";
+
+
+        const semester =
+            row.querySelector(
+                ".participating-semester"
+            )?.value || "";
+
+
+        if (batch && semester) {
+
+            result.push({
+
+                batch,
+
+                semester:
+                    Number(semester)
+
+            });
+
+        }
+
+    });
+
+
+    return result;
+
+}
+
+
+// ==========================================
+// CHECK DUPLICATES
+// ==========================================
+
+function hasDuplicateParticipatingSemesters() {
+
+    const selected =
+        getParticipatingSemesters();
+
+
+    const combinations =
+        new Set();
+
+
+    for (
+        const item
+        of selected
+    ) {
+
+        const key =
+            `${item.batch}_${item.semester}`;
+
+
+        if (
+            combinations.has(key)
+        ) {
+
+            return true;
+
+        }
+
+
+        combinations.add(key);
+
+    }
+
+
+    return false;
 
 }
 
@@ -104,25 +614,214 @@ function initializeDepartmentRows() {
             "departmentSubjectsContainer"
         );
 
+
+    if (!container) return;
+
+
     container.innerHTML = "";
+
 
     addDepartmentRow();
 
 }
 
+// ==========================================
+// EXAM TYPE
+// ==========================================
+
+function handleExamTypeChange() {
+
+    const examType = document.getElementById("examType").value;
+
+    const section = document.getElementById(
+        "supplementaryPapersSection"
+    );
+
+    const container = document.getElementById(
+        "supplementaryPapersContainer"
+    );
+
+    if (examType === "Semester") {
+
+        section.style.display = "block";
+
+        if (container.children.length === 0) {
+            addSupplementaryPaperRow();
+        }
+
+    } else {
+
+        section.style.display = "none";
+        container.innerHTML = "";
+
+    }
+}
+
 
 // ==========================================
-// ADD DEPARTMENT ROW
+// ADD SUPPLEMENTARY PAPER ROW
 // ==========================================
 
-function addDepartmentRow() {
+function addSupplementaryPaperRow(selectedData = {}) {
+
+    const container = document.getElementById(
+        "supplementaryPapersContainer"
+    );
+
+    const row = document.createElement("div");
+
+    row.className =
+        "row g-2 align-items-end mb-3 supplementary-paper-row";
+
+    row.innerHTML = `
+
+        <div class="col-md-2">
+
+            <label class="form-label">Paper Code</label>
+
+            <input
+                type="text"
+                class="form-control supplementary-paper-code"
+                placeholder="BCAR014"
+                value="${escapeHTML(selectedData.paperCode || "")}">
+
+        </div>
+
+        <div class="col-md-4">
+
+            <label class="form-label">Paper Name</label>
+
+            <input
+                type="text"
+                class="form-control supplementary-paper-name"
+                placeholder="Database Management"
+                value="${escapeHTML(selectedData.paperName || "")}">
+
+        </div>
+
+        <div class="col-md-3">
+
+            <label class="form-label">Department</label>
+
+            <select class="form-select supplementary-paper-department">
+
+                <option value="">Select Department</option>
+
+                ${SUPPLEMENTARY_DEPARTMENTS.map(department => `
+                    <option
+                        value="${escapeHTML(department)}"
+                        ${selectedData.department === department ? "selected" : ""}>
+                        ${escapeHTML(department)}
+                    </option>
+                `).join("")}
+
+            </select>
+
+        </div>
+
+        <div class="col-md-2">
+
+            <label class="form-label">Semester</label>
+
+            <select class="form-select supplementary-paper-semester">
+
+                <option value="">Select Semester</option>
+
+                ${SEMESTERS.map(semester => `
+                    <option
+                        value="${semester}"
+                        ${Number(selectedData.semester) === semester ? "selected" : ""}>
+                        Semester ${semester}
+                    </option>
+                `).join("")}
+
+            </select>
+
+        </div>
+
+        <div class="col-md-1">
+
+            <button
+                type="button"
+                class="btn btn-outline-danger w-100 remove-supplementary-paper">
+
+                <i class="bi bi-trash"></i>
+
+            </button>
+
+        </div>
+
+    `;
+
+    container.appendChild(row);
+
+    row.querySelector(".remove-supplementary-paper")
+        .addEventListener("click", () => row.remove());
+
+}
+
+
+// ==========================================
+// COLLECT SUPPLEMENTARY PAPERS
+// ==========================================
+
+function collectSupplementaryPapers() {
+
+    const rows = document.querySelectorAll(
+        ".supplementary-paper-row"
+    );
+
+    const papers = [];
+
+    rows.forEach(row => {
+
+        papers.push({
+
+            paperCode: row.querySelector(
+                ".supplementary-paper-code"
+            ).value.trim().toUpperCase(),
+
+            paperName: row.querySelector(
+                ".supplementary-paper-name"
+            ).value.trim(),
+
+            department: row.querySelector(
+                ".supplementary-paper-department"
+            ).value,
+
+            semester: Number(
+                row.querySelector(
+                    ".supplementary-paper-semester"
+                ).value
+            )
+
+        });
+
+    });
+
+    return papers;
+}
+
+// ==========================================
+// ADD DEPARTMENT / SUBJECT ROW
+// ==========================================
+
+function addDepartmentRow(
+    selectedData = {}
+) {
 
     const container =
         document.getElementById(
             "departmentSubjectsContainer"
         );
 
-    const row = document.createElement("div");
+
+    if (!container) return;
+
+
+    const row =
+        document.createElement("div");
+
 
     row.className =
         "department-subject-row row align-items-end mb-3";
@@ -130,10 +829,52 @@ function addDepartmentRow() {
 
     row.innerHTML = `
 
-        <div class="col-md-3">
+        <!-- Batch -->
+
+        <div class="col-md-2">
 
             <label class="form-label">
-                Department / Programme
+                Batch
+            </label>
+
+            <select
+                class="form-select subject-batch">
+
+                <option value="">
+                    Select Batch
+                </option>
+
+            </select>
+
+        </div>
+
+
+        <!-- Semester -->
+
+        <div class="col-md-2">
+
+            <label class="form-label">
+                Semester
+            </label>
+
+            <select
+                class="form-select subject-semester">
+
+                <option value="">
+                    Select Semester
+                </option>
+
+            </select>
+
+        </div>
+
+
+        <!-- Department -->
+
+        <div class="col-md-2">
+
+            <label class="form-label">
+                Regular Examination Papers
             </label>
 
             <select
@@ -143,18 +884,31 @@ function addDepartmentRow() {
                     Select Department
                 </option>
 
-                ${DEPARTMENTS.map(department => `
-                    <option value="${escapeHTML(department)}">
-                        ${escapeHTML(department)}
+                ${DEPARTMENTS.map(
+                    department => `
+
+                    <option
+                        value="${escapeHTML(
+                            department
+                        )}">
+
+                        ${escapeHTML(
+                            department
+                        )}
+
                     </option>
-                `).join("")}
+
+                `
+                ).join("")}
 
             </select>
 
         </div>
 
 
-        <div class="col-md-3">
+        <!-- Subject Code -->
+
+        <div class="col-md-2">
 
             <label class="form-label">
                 Subject Code
@@ -166,12 +920,14 @@ function addDepartmentRow() {
             <input
                 type="text"
                 class="form-control subject-code"
-                placeholder="Example: CS501">
+                placeholder="CS501">
 
         </div>
 
 
-        <div class="col-md-4">
+        <!-- Subject Name -->
+
+        <div class="col-md-3">
 
             <label class="form-label">
                 Subject Name
@@ -185,15 +941,15 @@ function addDepartmentRow() {
         </div>
 
 
-        <div class="col-md-2">
+        <!-- Remove -->
+
+        <div class="col-md-1">
 
             <button
                 type="button"
                 class="btn btn-outline-danger w-100 remove-department-btn">
 
                 <i class="bi bi-trash"></i>
-
-                Remove
 
             </button>
 
@@ -205,8 +961,57 @@ function addDepartmentRow() {
     container.appendChild(row);
 
 
+    populateSubjectBatchOptions(
+        row,
+        selectedData.batch || ""
+    );
+
+
+    if (
+        selectedData.semester
+    ) {
+
+        populateSubjectSemesterOptions(
+            row,
+            selectedData.batch,
+            selectedData.semester
+        );
+
+    }
+
+
+    const departmentSelect =
+        row.querySelector(
+            ".department-select"
+        );
+
+
+    if (
+        selectedData.department
+    ) {
+
+        departmentSelect.value =
+            selectedData.department;
+
+    }
+
+
+    row.querySelector(
+        ".subject-code"
+    ).value =
+        selectedData.subjectCode || "";
+
+
+    row.querySelector(
+        ".subject-name"
+    ).value =
+        selectedData.subjectName || "";
+
+
     row
-        .querySelector(".remove-department-btn")
+        .querySelector(
+            ".remove-department-btn"
+        )
         .addEventListener(
             "click",
             () => {
@@ -220,17 +1025,235 @@ function addDepartmentRow() {
 
 
     row
-        .querySelector(".subject-name")
+        .querySelector(
+            ".subject-name"
+        )
         .addEventListener(
             "input",
             updateCommonSubjects
+        );
+
+
+    row
+        .querySelector(
+            ".subject-batch"
+        )
+        .addEventListener(
+            "change",
+            () => {
+
+                populateSubjectSemesterOptions(
+                    row
+                );
+
+            }
         );
 
 }
 
 
 // ==========================================
-// COLLECT DEPARTMENT SUBJECTS
+// SUBJECT BATCH OPTIONS
+// ==========================================
+
+function populateSubjectBatchOptions(
+    row,
+    selectedBatch = ""
+) {
+
+    const select =
+        row.querySelector(
+            ".subject-batch"
+        );
+
+
+    if (!select) return;
+
+
+    const participating =
+        getParticipatingSemesters();
+
+
+    const allowedBatches =
+        [
+            ...new Set(
+                participating.map(
+                    item =>
+                        String(
+                            item.batch
+                        )
+                )
+            )
+        ];
+
+
+    select.innerHTML = `
+
+        <option value="">
+            Select Batch
+        </option>
+
+        ${
+            allowedBatches.map(
+                batchId => `
+
+                <option
+                    value="${escapeHTML(batchId)}"
+                    ${
+                        String(
+                            selectedBatch
+                        ) ===
+                        String(batchId)
+                            ? "selected"
+                            : ""
+                    }>
+
+                    ${escapeHTML(
+                        getBatchName(
+                            batchId
+                        )
+                    )}
+
+                </option>
+
+            `
+            ).join("")
+        }
+
+    `;
+
+}
+
+
+// ==========================================
+// SUBJECT SEMESTER OPTIONS
+// ==========================================
+
+function populateSubjectSemesterOptions(
+    row,
+    selectedBatch = "",
+    selectedSemester = ""
+) {
+
+    const batchSelect =
+        row.querySelector(
+            ".subject-batch"
+        );
+
+
+    const semesterSelect =
+        row.querySelector(
+            ".subject-semester"
+        );
+
+
+    if (!batchSelect ||
+        !semesterSelect) {
+
+        return;
+
+    }
+
+
+    const batch =
+        selectedBatch ||
+        batchSelect.value;
+
+
+    const participating =
+        getParticipatingSemesters();
+
+
+    const allowedSemesters =
+        participating
+            .filter(
+                item =>
+                    String(item.batch) ===
+                    String(batch)
+            )
+            .map(
+                item =>
+                    Number(item.semester)
+            );
+
+
+    semesterSelect.innerHTML = `
+
+        <option value="">
+            Select Semester
+        </option>
+
+        ${
+            allowedSemesters.map(
+                semester => `
+
+                <option
+                    value="${semester}"
+                    ${
+                        Number(
+                            selectedSemester
+                        ) ===
+                        semester
+                            ? "selected"
+                            : ""
+                    }>
+
+                    Semester ${semester}
+
+                </option>
+
+            `
+            ).join("")
+        }
+
+    `;
+
+}
+
+
+// ==========================================
+// REFRESH SUBJECT OPTIONS
+// ==========================================
+
+function refreshSubjectBatchSemesterOptions() {
+
+    document
+        .querySelectorAll(
+            ".department-subject-row"
+        )
+        .forEach(row => {
+
+            const batch =
+                row.querySelector(
+                    ".subject-batch"
+                )?.value || "";
+
+
+            const semester =
+                row.querySelector(
+                    ".subject-semester"
+                )?.value || "";
+
+
+            populateSubjectBatchOptions(
+                row,
+                batch
+            );
+
+
+            populateSubjectSemesterOptions(
+                row,
+                batch,
+                semester
+            );
+
+        });
+
+}
+
+
+// ==========================================
+// COLLECT SUBJECTS
 // ==========================================
 
 function collectDepartmentSubjects() {
@@ -240,39 +1263,59 @@ function collectDepartmentSubjects() {
             ".department-subject-row"
         );
 
+
     const subjects = [];
 
 
     rows.forEach(row => {
 
+        const batch =
+            row.querySelector(
+                ".subject-batch"
+            )?.value || "";
+
+
+        const semester =
+            row.querySelector(
+                ".subject-semester"
+            )?.value || "";
+
+
         const department =
-            row
-                .querySelector(".department-select")
-                .value
-                .trim();
+            row.querySelector(
+                ".department-select"
+            )?.value
+                .trim() || "";
 
 
         const subjectCode =
-            row
-                .querySelector(".subject-code")
-                .value
-                .trim();
+            row.querySelector(
+                ".subject-code"
+            )?.value
+                .trim() || "";
 
 
         const subjectName =
-            row
-                .querySelector(".subject-name")
-                .value
-                .trim();
+            row.querySelector(
+                ".subject-name"
+            )?.value
+                .trim() || "";
 
 
         if (
+            batch ||
+            semester ||
             department ||
             subjectCode ||
             subjectName
         ) {
 
             subjects.push({
+
+                batch,
+
+                semester:
+                    Number(semester),
 
                 department,
 
@@ -293,7 +1336,7 @@ function collectDepartmentSubjects() {
 
 
 // ==========================================
-// COMMON SUBJECT DETECTION
+// COMMON SUBJECTS
 // ==========================================
 
 function getCommonSubjects(subjects) {
@@ -307,12 +1350,13 @@ function getCommonSubjects(subjects) {
             subject.subjectName
                 .trim()
                 .toLowerCase()
-                .replace(/\s+/g, " ");
+                .replace(
+                    /\s+/g,
+                    " "
+                );
 
 
-        if (!name) {
-            return;
-        }
+        if (!name) return;
 
 
         if (!groups[name]) {
@@ -338,8 +1382,11 @@ function getCommonSubjects(subjects) {
 
         .map(
             ([name, departments]) => ({
+
                 subjectName: name,
+
                 departments
+
             })
         );
 
@@ -347,7 +1394,7 @@ function getCommonSubjects(subjects) {
 
 
 // ==========================================
-// UPDATE COMMON SUBJECT INFO
+// UPDATE COMMON SUBJECTS
 // ==========================================
 
 function updateCommonSubjects() {
@@ -357,7 +1404,9 @@ function updateCommonSubjects() {
 
 
     const commonSubjects =
-        getCommonSubjects(subjects);
+        getCommonSubjects(
+            subjects
+        );
 
 
     const info =
@@ -372,9 +1421,15 @@ function updateCommonSubjects() {
         );
 
 
-    if (commonSubjects.length === 0) {
+    if (!info || !text) return;
 
-        info.style.display = "none";
+
+    if (
+        commonSubjects.length === 0
+    ) {
+
+        info.style.display =
+            "none";
 
         text.textContent = "";
 
@@ -383,7 +1438,8 @@ function updateCommonSubjects() {
     }
 
 
-    info.style.display = "block";
+    info.style.display =
+        "block";
 
 
     text.innerHTML =
@@ -391,6 +1447,7 @@ function updateCommonSubjects() {
             .map(common => {
 
                 return `
+
                     <strong>
                         ${escapeHTML(
                             common.subjectName
@@ -398,10 +1455,11 @@ function updateCommonSubjects() {
                     </strong>
 
                     →
-                    
+
                     ${common.departments
                         .map(escapeHTML)
                         .join(", ")}
+
                 `;
 
             })
@@ -436,8 +1494,7 @@ async function loadExams() {
 
             throw new Error(
                 data.message ||
-                data.error ||
-                "Failed to load examinations."
+                "Unable to load examinations."
             );
 
         }
@@ -449,13 +1506,17 @@ async function loadExams() {
 
         }
 
-        else if (Array.isArray(data.exams)) {
+        else if (
+            Array.isArray(data.exams)
+        ) {
 
             exams = data.exams;
 
         }
 
-        else if (Array.isArray(data.data)) {
+        else if (
+            Array.isArray(data.data)
+        ) {
 
             exams = data.data;
 
@@ -482,15 +1543,11 @@ async function loadExams() {
         );
 
 
-        Swal.fire({
-
-            icon: "error",
-
-            title: "Unable to Load Exams",
-
-            text: error.message
-
-        });
+        Swal.fire(
+            "Unable to Load Exams",
+            error.message,
+            "error"
+        );
 
     }
 
@@ -503,58 +1560,84 @@ async function loadExams() {
 
 async function saveExam() {
 
-    console.log("Save Examination clicked");
+    console.log(
+        "Save Examination clicked"
+    );
 
+    const examType = document.getElementById("examType").value;
 
-    // ======================================
-    // COMMON DETAILS
-    // ======================================
 
     const examName =
         document
-            .getElementById("examName")
+            .getElementById(
+                "examName"
+            )
             .value
             .trim();
-    console.log("EXAM NAME:", examName);
-
-
-    const semester =
-        document
-            .getElementById("examSemester")
-            .value;
 
 
     const session =
         document
-            .getElementById("session")
+            .getElementById(
+                "session"
+            )
             .value;
 
 
     const examDate =
         document
-            .getElementById("examDate")
+            .getElementById(
+                "examDate"
+            )
             .value;
 
 
     const startTime =
         document
-            .getElementById("startTime")
+            .getElementById(
+                "startTime"
+            )
             .value;
 
 
     const endTime =
         document
-            .getElementById("endTime")
+            .getElementById(
+                "endTime"
+            )
             .value;
 
 
-    // ======================================
-    // DEPARTMENT SUBJECTS
-    // ======================================
+    const participatingSemesters =
+        getParticipatingSemesters();
+
 
     const departmentSubjects =
         collectDepartmentSubjects();
 
+    const supplementaryPapers =
+    examType === "Semester"
+        ? collectSupplementaryPapers()
+        : [];
+
+    if (examType === "Semester") {
+
+    const paperKeys = supplementaryPapers.map(paper =>
+        `${paper.paperCode.toUpperCase()}_${paper.department}_${paper.semester}`
+    );
+
+    if (new Set(paperKeys).size !== paperKeys.length) {
+
+        Swal.fire(
+            "Duplicate Paper",
+            "The same paper code cannot be added twice for the same department and semester.",
+            "warning"
+        );
+
+        return;
+    }
+
+}
 
     // ======================================
     // VALIDATION
@@ -569,21 +1652,117 @@ async function saveExam() {
         );
 
         return;
+
     }
 
+// ======================================
+// REGULAR / SUPPLEMENTARY VALIDATION
+// ======================================
 
-    if (!semester) {
+const hasRegularData =
+    participatingSemesters.length > 0 ||
+    departmentSubjects.length > 0;
 
-        Swal.fire(
-            "Required",
-            "Please select a semester.",
-            "warning"
-        );
+const hasSupplementaryData =
+    examType === "Semester" &&
+    supplementaryPapers.length > 0;
 
-        return;
+
+// Internal exams require regular data.
+if (examType === "Internal" && !hasRegularData) {
+
+    Swal.fire(
+        "Batch / Semester Required",
+        "Internal examinations require regular batches and subjects.",
+        "warning"
+    );
+
+    return;
+}
+
+
+// If regular data is entered, both batches and subjects are required.
+if (
+    hasRegularData &&
+    (
+        participatingSemesters.length === 0 ||
+        departmentSubjects.length === 0
+    )
+) {
+
+    Swal.fire(
+        "Incomplete Regular Examination",
+        "Please provide both participating batches/semesters and regular subjects.",
+        "warning"
+    );
+
+    return;
+}
+
+
+// Semester exams need regular subjects, supplementary papers, or both.
+if (
+    examType === "Semester" &&
+    !hasRegularData &&
+    !hasSupplementaryData
+) {
+
+    Swal.fire(
+        "Examination Papers Required",
+        "Please add at least one regular subject or supplementary paper.",
+        "warning"
+    );
+
+    return;
+}
+
+
+// Check duplicate batch/semester combinations.
+if (
+    hasRegularData &&
+    hasDuplicateParticipatingSemesters()
+) {
+
+    Swal.fire(
+        "Duplicate Selection",
+        "The same batch and semester has been selected more than once.",
+        "warning"
+    );
+
+    return;
+}
+
+
+// Check incomplete batch/semester rows only when regular data is used.
+if (hasRegularData) {
+
+    const allRows = document.querySelectorAll(
+        ".participating-batch-semester-row"
+    );
+
+    for (const row of allRows) {
+
+        const batch = row.querySelector(
+            ".participating-batch"
+        )?.value;
+
+        const semester = row.querySelector(
+            ".participating-semester"
+        )?.value;
+
+        if (!batch || !semester) {
+
+            Swal.fire(
+                "Incomplete Batch / Semester",
+                "Please complete every batch and semester row.",
+                "warning"
+            );
+
+            return;
+        }
     }
-
-
+}
+    
     if (!session) {
 
         Swal.fire(
@@ -593,6 +1772,7 @@ async function saveExam() {
         );
 
         return;
+
     }
 
 
@@ -605,34 +1785,27 @@ async function saveExam() {
         );
 
         return;
+
     }
 
 
-    if (!startTime) {
+    if (!startTime ||
+        !endTime) {
 
         Swal.fire(
             "Required",
-            "Please select the start time.",
+            "Please select the start and end time.",
             "warning"
         );
 
         return;
+
     }
 
 
-    if (!endTime) {
-
-        Swal.fire(
-            "Required",
-            "Please select the end time.",
-            "warning"
-        );
-
-        return;
-    }
-
-
-    if (endTime <= startTime) {
+    if (
+        endTime <= startTime
+    ) {
 
         Swal.fire(
             "Invalid Time",
@@ -641,102 +1814,140 @@ async function saveExam() {
         );
 
         return;
+
     }
 
+    if (!examType) {
 
-    if (departmentSubjects.length === 0) {
+    Swal.fire(
+        "Exam Type Required",
+        "Please select Internal or Semester Examination.",
+        "warning"
+    );
 
-        Swal.fire(
-            "Departments Required",
-            "Please add at least one department and subject.",
-            "warning"
-        );
+    return;
+}
 
-        return;
-    }
+// ======================================
+// VALIDATE SUBJECT ROWS
+// ======================================
 
+if (hasRegularData) {
 
-    // ======================================
-    // VALIDATE EACH ROW
-    // ======================================
+    for (const subject of departmentSubjects) {
 
-    for (
-        const subject
-        of departmentSubjects
-    ) {
-
-        if (!subject.department) {
-
+        if (!subject.batch) {
             Swal.fire(
-                "Department Required",
-                "Please select a department for every row.",
+                "Batch Required",
+                "Please select a batch for every subject.",
                 "warning"
             );
-
             return;
         }
 
+        if (!subject.semester) {
+            Swal.fire(
+                "Semester Required",
+                "Please select a semester for every subject.",
+                "warning"
+            );
+            return;
+        }
+
+        if (!subject.department) {
+            Swal.fire(
+                "Department Required",
+                "Please select a department for every subject.",
+                "warning"
+            );
+            return;
+        }
 
         if (!subject.subjectName) {
-
             Swal.fire(
                 "Subject Required",
                 `Please enter the subject name for ${subject.department}.`,
                 "warning"
             );
-
             return;
         }
 
+        const validCombination =
+            participatingSemesters.some(
+                item =>
+                    String(item.batch) === String(subject.batch) &&
+                    Number(item.semester) === Number(subject.semester)
+            );
+
+        if (!validCombination) {
+            Swal.fire(
+                "Invalid Batch / Semester",
+                `The subject "${subject.subjectName}" is assigned to a batch/semester that is not participating in this examination.`,
+                "warning"
+            );
+            return;
+        }
     }
+}
 
+
+// ======================================
+// VALIDATE SUPPLEMENTARY PAPERS
+// ======================================
+
+if (examType === "Semester") {
+
+    for (const paper of supplementaryPapers) {
+
+        if (
+            !paper.paperCode ||
+            !paper.paperName ||
+            !paper.department ||
+            !paper.semester
+        ) {
+            Swal.fire(
+                "Incomplete Supplementary Paper",
+                "Please complete the paper code, name, department and semester.",
+                "warning"
+            );
+            return;
+        }
+    }
+}
 
     // ======================================
-    // CHECK DUPLICATE DEPARTMENTS
+    // DUPLICATE DEPARTMENT CHECK
     // ======================================
 
-    const departmentNames =
+    const departmentKeys =
         departmentSubjects.map(
             subject =>
-                subject.department
+                `${subject.batch}_${subject.semester}_${subject.department}`
         );
 
 
     const duplicateDepartments =
-        departmentNames.filter(
-            (department, index) =>
-                departmentNames.indexOf(
-                    department
+        departmentKeys.filter(
+            (key, index) =>
+                departmentKeys.indexOf(
+                    key
                 ) !== index
         );
 
 
-    if (duplicateDepartments.length > 0) {
+    if (
+        duplicateDepartments.length > 0
+    ) {
 
         Swal.fire(
             "Duplicate Department",
-            `${duplicateDepartments[0]} has been added more than once.`,
+            "The same department has been added more than once for the same batch and semester.",
             "warning"
         );
 
         return;
+
     }
-
-
-    // ======================================
-    // COMMON SUBJECTS
-    // ======================================
-
-    const commonSubjects =
-        getCommonSubjects(
-            departmentSubjects
-        );
-
-
-    console.log(
-        "Common subjects:",
-        commonSubjects
-    );
 
 
     // ======================================
@@ -745,23 +1956,27 @@ async function saveExam() {
 
     const examData = {
 
-        examName,
+    examName,
 
-        semester: Number(semester),
+    examType,
 
-        session,
+    examDate,
 
-        examDate,
+    session,
 
-        startTime,
+    startTime,
 
-        endTime,
+    endTime,
 
-        subjects: departmentSubjects,
+    participatingSemesters,
 
-        status: true
+    subjects: departmentSubjects,
 
-    };
+    supplementaryPapers,
+
+    status: true
+
+};
 
 
     console.log(
@@ -771,7 +1986,7 @@ async function saveExam() {
 
 
     // ======================================
-    // SAVE TO MONGODB
+    // SAVE TO DATABASE
     // ======================================
 
     try {
@@ -780,10 +1995,10 @@ async function saveExam() {
             await fetch(
                 API_URL,
                 {
-
                     method: "POST",
 
-                    headers: getHeaders(),
+                    headers:
+                        getHeaders(),
 
                     body:
                         JSON.stringify(
@@ -813,12 +2028,14 @@ async function saveExam() {
 
             icon: "success",
 
-            title: "Examination Saved",
+            title:
+                "Examination Saved",
 
             text:
-                "The examination and department subjects were created successfully.",
+                "Examination created successfully.",
 
-            confirmButtonText: "OK"
+            confirmButtonText:
+                "OK"
 
         });
 
@@ -841,9 +2058,11 @@ async function saveExam() {
 
             icon: "error",
 
-            title: "Unable to Save Examination",
+            title:
+                "Unable to Save Examination",
 
-            text: error.message
+            text:
+                error.message
 
         });
 
@@ -858,37 +2077,96 @@ async function saveExam() {
 
 function clearForm() {
 
+    document.getElementById("examType").value = "";
+
+document.getElementById(
+    "supplementaryPapersSection"
+).style.display = "none";
+
+document.getElementById(
+    "supplementaryPapersContainer"
+).innerHTML = "";
+
     document
-        .getElementById("examName")
+        .getElementById(
+            "examName"
+        )
         .value = "";
 
 
     document
-        .getElementById("examSemester")
+        .getElementById(
+            "session"
+        )
         .value = "";
 
 
     document
-        .getElementById("session")
+        .getElementById(
+            "examDate"
+        )
         .value = "";
 
 
     document
-        .getElementById("examDate")
+        .getElementById(
+            "startTime"
+        )
         .value = "";
 
 
     document
-        .getElementById("startTime")
+        .getElementById(
+            "endTime"
+        )
         .value = "";
 
 
-    document
-        .getElementById("endTime")
-        .value = "";
-
+    initializeBatchSemesterRows();
 
     initializeDepartmentRows();
+
+}
+
+
+// ==========================================
+// PARTICIPATING LABEL
+// ==========================================
+
+function getParticipatingLabel(exam) {
+
+    if (
+        !Array.isArray(
+            exam.participatingSemesters
+        )
+    ) {
+
+        return "—";
+
+    }
+
+
+    return exam.participatingSemesters
+        .map(item => {
+
+            const batchId =
+                item.batch?._id ||
+                item.batch ||
+                item.batchId;
+
+
+            const batchName =
+                item.batchName ||
+                item.batch?.batchName ||
+                getBatchName(batchId);
+
+
+            return `${escapeHTML(
+                batchName
+            )} → Sem ${item.semester}`;
+
+        })
+        .join("<br>");
 
 }
 
@@ -905,10 +2183,16 @@ function renderTable(data) {
         );
 
 
+    if (!table) return;
+
+
     table.innerHTML = "";
 
 
-    if (!data || data.length === 0) {
+    if (
+        !Array.isArray(data) ||
+        data.length === 0
+    ) {
 
         table.innerHTML = `
 
@@ -927,6 +2211,7 @@ function renderTable(data) {
         `;
 
         return;
+
     }
 
 
@@ -950,22 +2235,34 @@ function renderTable(data) {
 
 
         const examId =
-            exam._id || exam.id;
+            exam._id ||
+            exam.id;
 
 
         const subjects =
-            Array.isArray(exam.subjects)
+            Array.isArray(
+                exam.subjects
+            )
                 ? exam.subjects
                 : [];
 
+        const supplementaryPapers =
+    Array.isArray(exam.supplementaryPapers)
+        ? exam.supplementaryPapers
+        : [];
+
 
         const departments =
-            subjects
-                .map(
-                    subject =>
-                        subject.department
+            [
+                ...new Set(
+                    subjects
+                        .map(
+                            subject =>
+                                subject.department
+                        )
+                        .filter(Boolean)
                 )
-                .filter(Boolean);
+            ];
 
 
         table.innerHTML += `
@@ -976,26 +2273,27 @@ function renderTable(data) {
 
                     <strong>
                         ${escapeHTML(
-                            exam.examName || "-"
+                            exam.examName ||
+                            "-"
                         )}
                     </strong>
 
                     <br>
 
                     <small>
-
-                        ${subjects.length}
-                        subject(s)
-
-                    </small>
+    ${subjects.length} Regular Paper(s)
+    <br>
+    ${supplementaryPapers.length} Supplementary Paper(s)
+</small>
 
                 </td>
 
 
                 <td>
 
-                    Semester
-                    ${exam.semester || "-"}
+                    ${getParticipatingLabel(
+                        exam
+                    )}
 
                 </td>
 
@@ -1017,7 +2315,6 @@ function renderTable(data) {
                 <td>
 
                     ${departments.length}
-
                     Department(s)
 
                 </td>
@@ -1045,41 +2342,30 @@ function renderTable(data) {
 
 
 // ==========================================
-// ESCAPE HTML
-// ==========================================
-
-function escapeHTML(value) {
-
-    return String(value)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
-
-}
-
-
-// ==========================================
 // STATISTICS
 // ==========================================
 
 function updateStatistics() {
 
     const today =
-        new Date().toDateString();
+        new Date()
+            .toDateString();
 
 
     const todayCount =
         exams.filter(exam => {
 
             if (!exam.examDate) {
+
                 return false;
+
             }
+
 
             return new Date(
                 exam.examDate
-            ).toDateString() === today;
+            ).toDateString()
+                === today;
 
         }).length;
 
@@ -1088,8 +2374,11 @@ function updateStatistics() {
         exams.filter(exam => {
 
             if (!exam.examDate) {
+
                 return false;
+
             }
+
 
             return new Date(
                 exam.examDate
@@ -1099,53 +2388,97 @@ function updateStatistics() {
 
 
     const semesters =
-        new Set(
+        new Set();
 
-            exams
-                .map(exam => exam.semester)
-                .filter(Boolean)
 
-        );
+    exams.forEach(exam => {
+
+        if (
+            Array.isArray(
+                exam.participatingSemesters
+            )
+        ) {
+
+            exam.participatingSemesters
+                .forEach(item => {
+
+                    if (
+                        item.semester
+                    ) {
+
+                        semesters.add(
+                            Number(
+                                item.semester
+                            )
+                        );
+
+                    }
+
+                });
+
+        }
+
+        else if (
+            exam.semester
+        ) {
+
+            semesters.add(
+                Number(
+                    exam.semester
+                )
+            );
+
+        }
+
+    });
 
 
     document.getElementById(
         "totalExams"
-    ).textContent = exams.length;
+    ).textContent =
+        exams.length;
 
 
     document.getElementById(
         "todayExams"
-    ).textContent = todayCount;
+    ).textContent =
+        todayCount;
 
 
     document.getElementById(
         "upcomingExams"
-    ).textContent = upcoming;
+    ).textContent =
+        upcoming;
 
 
     document.getElementById(
         "departmentCount"
-    ).textContent = semesters.size;
+    ).textContent =
+        semesters.size;
 
 
     document.getElementById(
         "summaryTotal"
-    ).textContent = exams.length;
+    ).textContent =
+        exams.length;
 
 
     document.getElementById(
         "summaryToday"
-    ).textContent = todayCount;
+    ).textContent =
+        todayCount;
 
 
     document.getElementById(
         "summaryUpcoming"
-    ).textContent = upcoming;
+    ).textContent =
+        upcoming;
 
 
     document.getElementById(
         "summaryDepartments"
-    ).textContent = semesters.size;
+    ).textContent =
+        semesters.size;
 
 }
 
@@ -1158,7 +2491,9 @@ function searchExams() {
 
     const keyword =
         document
-            .getElementById("searchExam")
+            .getElementById(
+                "searchExam"
+            )
             .value
             .toLowerCase()
             .trim();
@@ -1167,8 +2502,17 @@ function searchExams() {
     const filtered =
         exams.filter(exam => {
 
+            const examName =
+                String(
+                    exam.examName || ""
+                )
+                .toLowerCase();
+
+
             const subjects =
-                Array.isArray(exam.subjects)
+                Array.isArray(
+                    exam.subjects
+                )
                     ? exam.subjects
                     : [];
 
@@ -1176,31 +2520,58 @@ function searchExams() {
             const subjectText =
                 subjects
                     .map(subject =>
-                        `${subject.department} ${subject.subjectName} ${subject.subjectCode}`
+
+                        `${subject.department}
+                         ${subject.subjectName}
+                         ${subject.subjectCode}`
+
                     )
                     .join(" ")
                     .toLowerCase();
 
 
+            const batchSemesterText =
+                Array.isArray(
+                    exam.participatingSemesters
+                )
+                    ? exam.participatingSemesters
+                        .map(item => {
+
+                            const batchId =
+                                item.batch?._id ||
+                                item.batch ||
+                                item.batchId;
+
+
+                            return `
+                                ${getBatchName(
+                                    batchId
+                                )}
+                                ${item.semester}
+                            `;
+
+                        })
+                        .join(" ")
+                        .toLowerCase()
+
+                    : "";
+
+
             return (
 
-                String(
-                    exam.examName || ""
+                examName.includes(
+                    keyword
                 )
-                .toLowerCase()
-                .includes(keyword)
-
-                ||
-
-                String(
-                    exam.semester || ""
-                )
-                .toLowerCase()
-                .includes(keyword)
 
                 ||
 
                 subjectText.includes(
+                    keyword
+                )
+
+                ||
+
+                batchSemesterText.includes(
                     keyword
                 )
 
@@ -1220,16 +2591,7 @@ function searchExams() {
 
 async function deleteExam(id) {
 
-    if (!id) {
-
-        Swal.fire(
-            "Error",
-            "Invalid examination ID.",
-            "error"
-        );
-
-        return;
-    }
+    if (!id) return;
 
 
     const result =
@@ -1239,7 +2601,7 @@ async function deleteExam(id) {
                 "Delete Examination?",
 
             text:
-                "This will remove the examination and its department subjects.",
+                "This will remove the examination.",
 
             icon:
                 "warning",
@@ -1256,8 +2618,12 @@ async function deleteExam(id) {
         });
 
 
-    if (!result.isConfirmed) {
+    if (
+        !result.isConfirmed
+    ) {
+
         return;
+
     }
 
 
@@ -1267,13 +2633,9 @@ async function deleteExam(id) {
             await fetch(
                 `${API_URL}/${id}`,
                 {
-
-                    method:
-                        "DELETE",
-
+                    method: "DELETE",
                     headers:
                         getHeaders()
-
                 }
             );
 
@@ -1292,18 +2654,11 @@ async function deleteExam(id) {
         }
 
 
-        await Swal.fire({
-
-            icon:
-                "success",
-
-            title:
-                "Deleted",
-
-            text:
-                "Examination deleted successfully."
-
-        });
+        await Swal.fire(
+            "Deleted",
+            "Examination deleted successfully.",
+            "success"
+        );
 
 
         await loadExams();
@@ -1327,12 +2682,14 @@ async function deleteExam(id) {
 
 
 // ==========================================
-// CLEAR ALL
+// DELETE ALL
 // ==========================================
 
 async function clearAllExams() {
 
-    if (exams.length === 0) {
+    if (
+        exams.length === 0
+    ) {
 
         Swal.fire(
             "No Exams",
@@ -1341,6 +2698,7 @@ async function clearAllExams() {
         );
 
         return;
+
     }
 
 
@@ -1368,8 +2726,12 @@ async function clearAllExams() {
         });
 
 
-    if (!result.isConfirmed) {
+    if (
+        !result.isConfirmed
+    ) {
+
         return;
+
     }
 
 
@@ -1381,26 +2743,27 @@ async function clearAllExams() {
         ) {
 
             const id =
-                exam._id || exam.id;
+                exam._id ||
+                exam.id;
 
 
-            await deleteExamDirect(id);
+            await fetch(
+                `${API_URL}/${id}`,
+                {
+                    method: "DELETE",
+                    headers:
+                        getHeaders()
+                }
+            );
 
         }
 
 
-        await Swal.fire({
-
-            icon:
-                "success",
-
-            title:
-                "Success",
-
-            text:
-                "All examinations deleted."
-
-        });
+        await Swal.fire(
+            "Success",
+            "All examinations deleted.",
+            "success"
+        );
 
 
         await loadExams();
@@ -1424,61 +2787,14 @@ async function clearAllExams() {
 
 
 // ==========================================
-// DIRECT DELETE
-// ==========================================
-
-async function deleteExamDirect(id) {
-
-    const response =
-        await fetch(
-            `${API_URL}/${id}`,
-            {
-
-                method:
-                    "DELETE",
-
-                headers:
-                    getHeaders()
-
-            }
-        );
-
-
-    if (!response.ok) {
-
-        let data = {};
-
-        try {
-
-            data =
-                await response.json();
-
-        }
-
-        catch (error) {
-
-            // Ignore invalid JSON
-
-        }
-
-
-        throw new Error(
-            data.message ||
-            "Failed to delete examination."
-        );
-
-    }
-
-}
-
-
-// ==========================================
-// EXPORT EXAMS
+// EXPORT
 // ==========================================
 
 function exportExams() {
 
-    if (exams.length === 0) {
+    if (
+        exams.length === 0
+    ) {
 
         Swal.fire(
             "No Data",
@@ -1487,6 +2803,7 @@ function exportExams() {
         );
 
         return;
+
     }
 
 
@@ -1494,6 +2811,7 @@ function exportExams() {
 
         [
             "Exam Name",
+            "Batch",
             "Semester",
             "Date",
             "Session",
@@ -1510,18 +2828,29 @@ function exportExams() {
     exams.forEach(exam => {
 
         const subjects =
-            Array.isArray(exam.subjects)
+            Array.isArray(
+                exam.subjects
+            )
                 ? exam.subjects
                 : [];
 
 
         subjects.forEach(subject => {
 
+            const batchId =
+                subject.batch?._id ||
+                subject.batch;
+
+
             rows.push([
 
                 exam.examName || "",
 
-                exam.semester || "",
+                getBatchName(
+                    batchId
+                ),
+
+                subject.semester || "",
 
                 exam.examDate
                     ? String(
@@ -1549,7 +2878,9 @@ function exportExams() {
 
 
     const worksheet =
-        XLSX.utils.aoa_to_sheet(rows);
+        XLSX.utils.aoa_to_sheet(
+            rows
+        );
 
 
     const workbook =
@@ -1557,22 +2888,15 @@ function exportExams() {
 
 
     XLSX.utils.book_append_sheet(
-
         workbook,
-
         worksheet,
-
         "Examinations"
-
     );
 
 
     XLSX.writeFile(
-
         workbook,
-
         "examinations.xlsx"
-
     );
 
 }

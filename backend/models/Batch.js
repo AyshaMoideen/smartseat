@@ -37,6 +37,24 @@ const batchSchema = new mongoose.Schema(
         isActive: {
             type: Boolean,
             default: true
+        },
+
+        // SmartSeat 2.0: archival is separate from deletion.
+        isArchived: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+
+        archivedAt: {
+            type: Date,
+            default: null
+        },
+
+        archivedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Teacher",
+            default: null
         }
     },
     {

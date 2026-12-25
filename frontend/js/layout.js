@@ -61,11 +61,15 @@ if(pageTitle){
 
     "batches.html": "Batch Management",
 
-    "students.html": "Students",
+    "students.html": "Regular Students",
 
     "create-exam.html": "Create Exam",
 
-    "nominal-roll.html": "Additional Entries",
+    "nominal-roll.html": "Supplementary ",
+
+    "admin-supplementary-review.html": "Supplementary Review",
+
+    "select-supplementary-participants.html": "Supplementary Participants",
 
     "rooms.html": "Rooms",
 
@@ -98,17 +102,17 @@ async function loadComponent(component) {
 
     try {
 
-        const response = await fetch(`/frontend/components/${component}.html`);
+        const response = await fetch(`../components/${component}.html`);
 
         if (!response.ok) {
-            throw new Error("Component not found");
+            throw new Error(`Component not found: ${component}`);
         }
 
         container.innerHTML = await response.text();
 
     } catch (err) {
 
-        console.error(err);
+        console.error("SmartSeat layout error:", err);
 
     }
 
@@ -133,6 +137,10 @@ function initializeNavigation(){
     createExam: "create-exam.html",
 
     additionalEntries: "nominal-roll.html",
+
+    supplementaryReview: "admin-supplementary-review.html",
+
+    selectSupplementaryParticipants: "select-supplementary-participants.html",
 
     rooms: "rooms.html",
 

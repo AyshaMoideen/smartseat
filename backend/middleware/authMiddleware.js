@@ -1,41 +1,61 @@
 const jwt = require("jsonwebtoken");
+const Teacher = require("../models/Teacher");
 
-const protect = (req, res, next) => {
+const protect = async (req, res, next) => {
+    try {
+        const authHeader = req.headers.authorization;
 
-    let token;
-
-    if (
-        req.headers.authorization &&
-        req.headers.authorization.startsWith("Bearer")
-    ) {
-        token = req.headers.authorization.split(" ")[1];
-
-        try {
-
-            const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-            req.teacher = decoded;
-
-            next();
-
-        } catch (error) {
-
+        if (!authHeader || !authHeader.startsWith("Bearer ")) {
             return res.status(401).json({
                 success: false,
-                message: "Invalid Token"
+                message: "No Token Provided"
             });
-
         }
 
-    } else {
+        const token = authHeader.split(" ")[1];
 
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+        const teacher = await Teacher.findById(decoded.id);
+
+        if (!teacher || !teacher.isActive) {
+            return res.status(401).json({
+                success: false,
+                message: "Account not found or deactivated"
+            });
+        }
+
+        req.teacher = {
+            id: teacher._id,
+            name: teacher.name,
+            email: teacher.email,
+            role: teacher.role
+        };
+
+        next();
+
+    } catch (error) {
         return res.status(401).json({
             success: false,
-            message: "No Token Provided"
+            message: "Invalid or expired token"
         });
-
     }
+};
 
+// Role-based authorization
+const authorize = (...roles) => {
+    return (req, res, next) => {
+
+        if (!req.teacher || !roles.includes(req.teacher.role)) {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to perform this action"
+            });
+        }
+
+        next();
+    };
 };
 
 module.exports = protect;
+module.exports.authorize = authorize;

@@ -1,58 +1,47 @@
 const express = require("express");
-
 const router = express.Router();
 
 const {
-
     addExam,
     getExams,
     getExamById,
     updateExam,
-    deleteExam
-
+    deleteExam,
+    getEligibleSupplementaryStudents,
+    selectSupplementaryParticipants
 } = require("../controllers/examController");
 
-const protect =
-    require("../middleware/authMiddleware");
+const protect = require("../middleware/authMiddleware");
+const { authorize } = require("../middleware/authMiddleware");
 
+// All routes require authentication
+router.use(protect);
+
+// Admin and Teacher can view examinations
+router.get("/", getExams);
+router.get("/:id", getExamById);
+
+// Only Admin can manage examinations
+router.post("/", authorize("Admin"), addExam);
+router.put("/:id", authorize("Admin"), updateExam);
+router.delete("/:id", authorize("Admin"), deleteExam);
 
 // ==========================================
-// EXAMS
+// SUPPLEMENTARY STUDENT SELECTION
 // ==========================================
 
-router.post(
-    "/",
-    protect,
-    addExam
-);
-
-
+// Admin can view eligible supplementary students
 router.get(
-    "/",
-    protect,
-    getExams
+    "/:id/supplementary-eligible",
+    authorize("Admin"),
+    getEligibleSupplementaryStudents
 );
 
-
-router.get(
-    "/:id",
-    protect,
-    getExamById
-);
-
-
+// Admin can select supplementary participants
 router.put(
-    "/:id",
-    protect,
-    updateExam
+    "/:id/supplementary-participants",
+    authorize("Admin"),
+    selectSupplementaryParticipants
 );
-
-
-router.delete(
-    "/:id",
-    protect,
-    deleteExam
-);
-
 
 module.exports = router;

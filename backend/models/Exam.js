@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 
 // ==========================================
-// EXAM SUBJECT SCHEMA
+// EXAM SUBJECT SCHEMA — REGULAR STUDENTS
 // ==========================================
 
 const examSubjectSchema = new mongoose.Schema(
@@ -9,7 +9,13 @@ const examSubjectSchema = new mongoose.Schema(
         batch: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Batch",
-            required: true
+            default: null
+        },
+
+        batchName: {
+            type: String,
+            trim: true,
+            default: ""
         },
 
         semester: {
@@ -54,7 +60,7 @@ const participatingSemesterSchema = new mongoose.Schema(
         batch: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "Batch",
-            required: true
+            default: null
         },
 
         batchName: {
@@ -77,20 +83,150 @@ const participatingSemesterSchema = new mongoose.Schema(
 
 
 // ==========================================
+// SUPPLEMENTARY PAPER SCHEMA
+// ==========================================
+
+const supplementaryPaperSchema = new mongoose.Schema(
+    {
+        paperCode: {
+            type: String,
+            required: true,
+            trim: true,
+            uppercase: true
+        },
+
+        paperName: {
+            type: String,
+            required: true,
+            trim: true
+        },
+
+        department: {
+            type: String,
+            required: true,
+            trim: true,
+            uppercase: true
+        },
+
+        semester: {
+            type: Number,
+            required: true,
+            min: 1,
+            max: 6
+        }
+    },
+    {
+        _id: false
+    }
+);
+
+
+// ==========================================
+// SUPPLEMENTARY STUDENT SNAPSHOT
+// ==========================================
+
+const supplementaryParticipantSchema = new mongoose.Schema(
+    {
+        supplementaryStudentId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "SupplementaryStudent",
+            required: true
+        },
+
+        registerNumber: {
+            type: String,
+            required: true,
+            trim: true,
+            uppercase: true
+        },
+
+        name: {
+            type: String,
+            required: true,
+            trim: true
+        },
+
+        department: {
+            type: String,
+            required: true,
+            trim: true,
+            uppercase: true
+        },
+
+        programme: {
+            type: String,
+            required: true,
+            trim: true
+        },
+
+        semester: {
+            type: String,
+            required: true,
+            trim: true
+        },
+
+        admissionBatch: {
+            type: String,
+            required: true,
+            trim: true
+        },
+
+        paperCode: {
+            type: String,
+            required: true,
+            trim: true,
+            uppercase: true
+        },
+
+        paperName: {
+            type: String,
+            required: true,
+            trim: true
+        },
+
+        selectedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Teacher",
+            default: null
+        },
+
+        selectedAt: {
+            type: Date,
+            default: Date.now
+        }
+    },
+    {
+        _id: false
+    }
+);
+
+
+// ==========================================
 // EXAM SCHEMA
 // ==========================================
 
 const examSchema = new mongoose.Schema(
     {
-
         // ----------------------------------
-        // Common Examination Details
+        // COMMON EXAMINATION DETAILS
         // ----------------------------------
 
         examName: {
             type: String,
             required: true,
             trim: true
+        },
+
+        examType: {
+            type: String,
+            enum: ["Internal", "Semester"],
+            default: null
+        },
+
+        semester: {
+            type: Number,
+            min: 1,
+            max: 6
         },
 
         examDate: {
@@ -116,44 +252,80 @@ const examSchema = new mongoose.Schema(
 
 
         // ----------------------------------
-        // Participating Batch + Semester
+        // REGULAR PARTICIPANTS
         // ----------------------------------
 
         participatingSemesters: {
-            type: [participatingSemesterSchema],
-            required: true,
-            validate: {
-                validator: function (value) {
-                    return Array.isArray(value) && value.length > 0;
-                },
+    type: [participatingSemesterSchema],
+    default: [],
 
-                message:
-                    "At least one batch and semester must participate."
-            }
+    validate: {
+        validator: function (value) {
+            const hasSupplementary =
+                this.examType === "Semester" &&
+                Array.isArray(this.supplementaryPapers) &&
+                this.supplementaryPapers.length > 0;
+
+            return (
+                (Array.isArray(value) && value.length > 0) ||
+                (hasSupplementary && Array.isArray(value) && value.length === 0)
+            );
         },
 
+        message:
+            "At least one batch and semester must participate unless this is a supplementary-only examination."
+    }
+},
 
         // ----------------------------------
-        // Examination Subjects
+        // REGULAR EXAMINATION SUBJECTS
         // ----------------------------------
 
         subjects: {
-            type: [examSubjectSchema],
-            required: true,
+    type: [examSubjectSchema],
+    default: [],
 
-            validate: {
-                validator: function (value) {
-                    return Array.isArray(value) && value.length > 0;
-                },
+    validate: {
+        validator: function (value) {
+            const hasSupplementary =
+                this.examType === "Semester" &&
+                Array.isArray(this.supplementaryPapers) &&
+                this.supplementaryPapers.length > 0;
 
-                message:
-                    "At least one examination subject is required."
-            }
+            return (
+                (Array.isArray(value) && value.length > 0) ||
+                (hasSupplementary && Array.isArray(value) && value.length === 0)
+            );
+        },
+
+        message:
+            "At least one regular examination subject is required unless this is a supplementary-only examination."
+    }
+},
+
+
+        // ----------------------------------
+        // SUPPLEMENTARY PAPER SELECTION
+        // ----------------------------------
+
+        supplementaryPapers: {
+            type: [supplementaryPaperSchema],
+            default: []
         },
 
 
         // ----------------------------------
-        // Duration
+        // ADMIN-APPROVED SUPPLEMENTARY STUDENTS
+        // ----------------------------------
+
+        supplementaryParticipants: {
+            type: [supplementaryParticipantSchema],
+            default: []
+        },
+
+
+        // ----------------------------------
+        // DURATION
         // ----------------------------------
 
         duration: {
@@ -163,14 +335,13 @@ const examSchema = new mongoose.Schema(
 
 
         // ----------------------------------
-        // Status
+        // STATUS
         // ----------------------------------
 
         status: {
             type: Boolean,
             default: true
         }
-
     },
 
     {
@@ -179,5 +350,8 @@ const examSchema = new mongoose.Schema(
 );
 
 
-module.exports =
-    mongoose.model("Exam", examSchema);
+// ==========================================
+// EXPORT MODEL
+// ==========================================
+
+module.exports = mongoose.model("Exam", examSchema);

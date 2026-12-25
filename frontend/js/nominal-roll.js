@@ -13,6 +13,9 @@ let currentExam = "";
 let currentExamName = "";
 let currentExamData = null;
 let pendingFileCount = 0;
+let currentSupplementaryRollId = null;
+let supplementaryDrafts = [];
+let currentSupplementaryDraftIds = [];
 
 // ==========================================
 // DOM READY
@@ -23,7 +26,7 @@ document.addEventListener("DOMContentLoaded", () => {
     console.log("Nominal Roll Page Loaded");
 
     loadRolls();
-    loadExams();
+    loadSupplementaryDrafts();
 
     const examSelect = document.getElementById("examSelect");
     const importBtn = document.getElementById("importBtn");
@@ -34,81 +37,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const uploadExcelBtn = document.getElementById("uploadExcelBtn");
     const excelFiles = document.getElementById("excelFiles");
 
-
-    // ======================================
-    // EXAM SELECT
-    // ======================================
-
-    examSelect.addEventListener("change", () => {
-
-        currentExam = examSelect.value;
-
-        const selectedOption =
-            examSelect.options[examSelect.selectedIndex];
-
-        currentExamName =
-            selectedOption && examSelect.value
-                ? selectedOption.textContent.trim()
-                : "";
-
-        // Find selected exam data
-        if (currentExam) {
-
-            currentExamData =
-                window.smartSeatExams?.find(
-                    exam => String(exam._id) === String(currentExam)
-                ) || null;
-
-        } else {
-
-            currentExamData = null;
-
-        }
-
-
-        console.log("Exam Selected:", {
-            id: currentExam,
-            name: currentExamName,
-            data: currentExamData
-        });
-
-
-        // Find nominal roll
-        const foundRoll =
-            rolls.find(
-                roll =>
-                    String(roll.examId) ===
-                    String(currentExam)
-            );
-
-
-        if (foundRoll) {
-
-            currentStudents =
-                Array.isArray(foundRoll.students)
-                    ? [...foundRoll.students]
-                    : [];
-
-        } else {
-
-            currentStudents = [];
-
-        }
-
-
-        renderStudents();
-
-    });
-
-
     // ======================================
     // IMPORT
     // ======================================
 
     importBtn.addEventListener(
-        "click",
-        importExcelFiles
-    );
+    "click",
+    uploadSupplementaryPDF
+);
 
 
     // ======================================
@@ -413,25 +349,11 @@ function loadRolls() {
 
 function updateFileCount() {
 
-    const totalFiles =
-        document.getElementById("totalFiles");
+    const totalFiles = document.getElementById("totalFiles");
 
     if (!totalFiles) return;
 
-    const fileCount =
-        rolls.reduce(
-            (total, roll) => {
-
-                return total +
-                    Number(
-                        roll.fileCount || 0
-                    );
-
-            },
-            0
-        );
-
-    totalFiles.textContent = fileCount;
+    totalFiles.textContent = supplementaryDrafts.length;
 
 }
 
@@ -687,6 +609,307 @@ function updateStatistics() {
 
 }
 
+// ==========================================
+// UPLOAD MULTIPLE SUPPLEMENTARY PDFS
+// ==========================================
+
+async function uploadSupplementaryPDF() {
+
+    const fileInput =
+        document.getElementById("excelFiles");
+
+    const importBtn =
+        document.getElementById("importBtn");
+
+    const files =
+        Array.from(fileInput.files || []);
+
+    if (!files.length) {
+        showWarning(
+            "No PDF Selected",
+            "Please select at least one PDF."
+        );
+        return;
+    }
+
+    const token = getToken();
+
+    if (!token) {
+        showWarning(
+            "Login Required",
+            "Please log in again."
+        );
+        return;
+    }
+
+    const invalidFile = files.find(file =>
+        !file.name.toLowerCase().endsWith(".pdf")
+    );
+
+    if (invalidFile) {
+        showWarning(
+            "Invalid File",
+            `${invalidFile.name} is not a PDF.`
+        );
+        return;
+    }
+
+    const oversizedFile = files.find(file =>
+        file.size > 15 * 1024 * 1024
+    );
+
+    if (oversizedFile) {
+        showWarning(
+            "File Too Large",
+            `${oversizedFile.name} exceeds 15 MB.`
+        );
+        return;
+    }
+
+    let successfulUploads = 0;
+    let failedUploads = [];
+
+    try {
+
+        importBtn.disabled = true;
+
+        for (let i = 0; i < files.length; i++) {
+
+            const file = files[i];
+
+            importBtn.innerHTML =
+                `Processing ${i + 1}/${files.length}...`;
+
+            const formData = new FormData();
+
+            formData.append("pdf", file);
+
+            const response = await fetch(
+                "http://localhost:5000/api/supplementary-nominal-rolls/upload",
+                {
+                    method: "POST",
+                    headers: {
+                        Authorization: `Bearer ${token}`
+                    },
+                    body: formData
+                }
+            );
+
+            const result = await response.json();
+
+            if (!response.ok || !result.success) {
+                failedUploads.push(
+                    `${file.name}: ${result.message || "Upload failed"}`
+                );
+                continue;
+            }
+
+            const roll = result.nominalRoll;
+
+            // Keep each draft separate in MongoDB.
+            const draft = {
+                id: String(roll.id || roll._id),
+                fileName: file.name,
+                examination: roll.examination,
+                semester: roll.semester,
+                admissionBatch: roll.admissionBatch,
+                programme: roll.programme,
+                status: roll.status
+            };
+
+            // Avoid adding the same draft twice.
+            const alreadyExists =
+                supplementaryDrafts.some(
+                    item => item.id === draft.id
+                );
+
+            if (!alreadyExists) {
+                supplementaryDrafts.push(draft);
+            }
+
+            successfulUploads++;
+
+        }
+
+        // Save draft references so they survive refresh.
+        localStorage.setItem(
+            "supplementaryDrafts",
+            JSON.stringify(supplementaryDrafts)
+        );
+
+        // Load all uploaded drafts from MongoDB.
+        await loadSupplementaryDrafts();
+
+        fileInput.value = "";
+
+        await Swal.fire({
+            icon: failedUploads.length ? "warning" : "success",
+            title: "PDF Processing Finished",
+            html: `
+                <p><strong>Successfully processed:</strong>
+                    ${successfulUploads}
+                </p>
+                <p><strong>Failed:</strong>
+                    ${failedUploads.length}
+                </p>
+                ${
+                    failedUploads.length
+                    ? `<hr><p class="text-danger">${failedUploads.join("<br>")}</p>`
+                    : ""
+                }
+            `,
+            confirmButtonText: "View Students"
+        });
+
+    } catch (error) {
+
+        console.error(
+            "Supplementary upload error:",
+            error
+        );
+
+        showError(
+            "Upload Error",
+            error.message
+        );
+
+    } finally {
+
+        importBtn.disabled = false;
+
+        importBtn.innerHTML =
+            '<i class="bi bi-upload"></i> Process PDF';
+
+    }
+}
+
+
+// ==========================================
+// LOAD ALL SUPPLEMENTARY DRAFTS
+// ==========================================
+
+async function loadSupplementaryDrafts() {
+    const token = getToken();
+
+    if (!token) return;
+
+    try {
+        const response = await fetch(
+            "http://localhost:5000/api/supplementary-nominal-rolls/drafts",
+            {
+                headers: {
+                    Authorization: `Bearer ${token}`
+                }
+            }
+        );
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || "Unable to load drafts");
+        }
+
+        supplementaryDrafts = result.drafts || [];
+
+        localStorage.setItem(
+            "supplementaryDrafts",
+            JSON.stringify(
+                supplementaryDrafts.map(draft => ({
+                    id: String(draft._id)
+                }))
+            )
+        );
+
+        // Show all supplementary drafts independently
+        // of date-wise examinations.
+        const matchingDrafts = supplementaryDrafts;
+
+        currentSupplementaryDraftIds = matchingDrafts.map(
+    draft => String(draft._id)
+);
+
+        // Merge duplicate register numbers.
+        const studentMap = new Map();
+
+        matchingDrafts.forEach(roll => {
+            (roll.extractedStudents || []).forEach(student => {
+                const regNo = String(
+    student.registerNumber || ""
+).trim().toUpperCase();
+
+if (!regNo) return;
+
+// Keep students from different departments separate.
+const department = String(
+    roll.department || roll.programme || ""
+).trim().toUpperCase();
+
+const studentKey = `${department}::${regNo}`;
+
+if (!studentMap.has(studentKey)) {
+                    studentMap.set(studentKey, {
+                        regNo,
+                        name: student.name || "",
+                        department: roll.department || roll.programme || "",
+                        semester: roll.semester || "",
+                        papers: [...(student.papers || [])],
+                        needsReview: !!student.needsReview,
+                        reviewReasons: [...(student.reviewReasons || [])],
+                        nominalRollIds: [String(roll._id)],
+                        studentIds: [String(student._id)]
+                    });
+                } else {
+                    const existing = studentMap.get(studentKey);
+
+                    // Merge papers without duplicates.
+                    const papers = [
+                        ...existing.papers,
+                        ...(student.papers || [])
+                    ];
+
+                    existing.papers = [
+                        ...new Map(
+                            papers.map(paper => [
+                                JSON.stringify(paper),
+                                paper
+                            ])
+                        ).values()
+                    ];
+
+                    existing.nominalRollIds.push(String(roll._id));
+                    existing.studentIds.push(String(student._id));
+
+                    existing.needsReview =
+                        existing.needsReview || !!student.needsReview;
+
+                    existing.reviewReasons = [
+                        ...new Set([
+                            ...existing.reviewReasons,
+                            ...(student.reviewReasons || [])
+                        ])
+                    ];
+                }
+            });
+        });
+
+        currentStudents = Array.from(studentMap.values());
+
+        currentSupplementaryRollId =
+            matchingDrafts.length
+                ? String(matchingDrafts[0]._id)
+                : null;
+
+        updateFileCount();
+        renderStudents();
+
+        console.log("Matching drafts:", matchingDrafts.length);
+        console.log("Unique supplementary students:", currentStudents.length);
+
+    } catch (error) {
+        console.error("Draft loading error:", error);
+        showError("Loading Failed", error.message);
+    }
+}
 
 // ==========================================
 // IMPORT EXCEL FILES
@@ -1349,97 +1572,125 @@ async function deleteStudent(regNo) {
 
 async function clearCurrentRoll() {
 
-    if (!currentExam) {
-
+    if (currentSupplementaryDraftIds.length === 0) {
         showWarning(
-            "Select Examination",
-            "Please select an examination first."
+            "No Drafts Found",
+            "There are no unconfirmed supplementary drafts to delete."
         );
-
         return;
-
     }
 
+    const result = await Swal.fire({
+        title: "Permanently Clear Roll?",
+        html: `
+            <p>All students from the selected supplementary drafts will be removed.</p>
+            <p><strong>${currentSupplementaryDraftIds.length} PDF drafts</strong> will be deleted.</p>
+            <p class="text-danger">This action cannot be undone.</p>
+        `,
+        icon: "warning",
+        showCancelButton: true,
+        confirmButtonText: "Delete Permanently",
+        cancelButtonText: "Cancel",
+        confirmButtonColor: "#EF4444"
+    });
 
-    const result =
+    if (!result.isConfirmed) return;
+
+    const token = getToken();
+
+    try {
+        const response = await fetch(
+            "http://localhost:5000/api/supplementary-nominal-rolls/drafts",
+            {
+                method: "DELETE",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    ids: currentSupplementaryDraftIds
+                })
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.message || "Unable to delete drafts."
+            );
+        }
+
+        if (data.deletedIds?.length) {
+
+            const deletedSet = new Set(
+                data.deletedIds.map(String)
+            );
+
+            supplementaryDrafts = supplementaryDrafts.filter(
+                draft => !deletedSet.has(String(draft._id))
+            );
+
+            currentSupplementaryDraftIds =
+                currentSupplementaryDraftIds.filter(
+                    id => !deletedSet.has(String(id))
+                );
+
+            // Keep legacy Excel rolls separate.
+            rolls = rolls.filter(
+                roll => String(roll.examId) !== String(currentExam)
+            );
+
+            localStorage.setItem(
+                "nominalRolls",
+                JSON.stringify(rolls)
+            );
+
+            currentStudents = [];
+
+            localStorage.setItem(
+                "supplementaryDrafts",
+                JSON.stringify(
+                    supplementaryDrafts.map(draft => ({
+                        id: String(draft._id)
+                    }))
+                )
+            );
+
+            updateFileCount();
+            renderStudents();
+        }
+
         await Swal.fire({
-
-            title:
-                "Clear Nominal Roll?",
-
-            text:
-                `All students for ${currentExamName} will be removed.`,
-
-            icon:
-                "warning",
-
-            showCancelButton:
-                true,
-
-            confirmButtonText:
-                "Clear Roll",
-
-            cancelButtonText:
-                "Cancel",
-
-            confirmButtonColor:
-                "#EF4444"
-
+            icon: data.failed?.length ? "warning" : "success",
+            title: data.failed?.length
+                ? "Partially Deleted"
+                : "Roll Cleared",
+            text: data.message
         });
 
+        if (data.failed?.length) {
+            console.error("Draft deletion failures:", data.failed);
+        }
 
-    if (
-        !result.isConfirmed
-    ) {
+        if (typeof ActivityManager !== "undefined") {
+            ActivityManager.addActivity(
+                "Supplementary Drafts Cleared"
+            );
+        }
 
-        return;
+        // Refresh remaining drafts from MongoDB.
+        await loadSupplementaryDrafts();
 
-    }
+    } catch (error) {
+        console.error("Clear roll error:", error);
 
-
-    rolls =
-        rolls.filter(
-            roll =>
-                String(roll.examId) !==
-                String(currentExam)
+        showError(
+            "Deletion Failed",
+            error.message
         );
-
-
-    currentStudents = [];
-
-
-    localStorage.setItem(
-        "nominalRolls",
-        JSON.stringify(rolls)
-    );
-
-
-    updateFileCount();
-
-
-    renderStudents();
-
-
-    showSuccess(
-        "Cleared",
-        "Nominal roll removed successfully."
-    );
-
-
-    if (
-        typeof ActivityManager !==
-        "undefined"
-    ) {
-
-        ActivityManager.addActivity(
-            `Nominal Roll Cleared : ${currentExamName}`
-        );
-
     }
-
 }
-
-
 // ==========================================
 // EXPORT EXCEL
 // ==========================================
