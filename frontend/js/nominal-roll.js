@@ -5,7 +5,7 @@
 
 console.log("Nominal Roll JS Loaded");
 
-const API_URL = "http://localhost:5000/api/exams";
+const API_URL = "/api/exams";
 
 let rolls = [];
 let currentStudents = [];
@@ -685,7 +685,7 @@ async function uploadSupplementaryPDF() {
             formData.append("pdf", file);
 
             const response = await fetch(
-                "http://localhost:5000/api/supplementary-nominal-rolls/upload",
+                "/api/supplementary-nominal-rolls/upload",
                 {
                     method: "POST",
                     headers: {
@@ -795,7 +795,7 @@ async function loadSupplementaryDrafts() {
 
     try {
         const response = await fetch(
-            "http://localhost:5000/api/supplementary-nominal-rolls/drafts",
+            "/api/supplementary-nominal-rolls/drafts",
             {
                 headers: {
                     Authorization: `Bearer ${token}`
@@ -1600,7 +1600,7 @@ async function clearCurrentRoll() {
 
     try {
         const response = await fetch(
-            "http://localhost:5000/api/supplementary-nominal-rolls/drafts",
+            "/api/supplementary-nominal-rolls/drafts",
             {
                 method: "DELETE",
                 headers: {

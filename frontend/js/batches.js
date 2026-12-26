@@ -14,7 +14,7 @@ let batches = [];
 let editingBatchId = null;
 let showArchivedBatches = false;
 
-const API_URL = "http://localhost:5000/api/batches";
+const API_URL = "/api/batches";
 
 const token = localStorage.getItem("token");
 

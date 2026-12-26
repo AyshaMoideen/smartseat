@@ -1,5 +1,5 @@
 const API =
-    "http://localhost:5000/api/supplementary-nominal-rolls";
+    "/api/supplementary-nominal-rolls";
 
 const DEPARTMENTS = [
     "BCOM",

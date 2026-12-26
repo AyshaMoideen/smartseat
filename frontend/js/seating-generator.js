@@ -12,15 +12,15 @@ console.log("🚀 SmartSeat Seating Generator Loaded");
 ========================================== */
 
 const EXAMS_API =
-    "http://localhost:5000/api/exams";
+    "/api/exams";
 
 const ROOMS_API =
-    "http://localhost:5000/api/rooms";
+    "/api/rooms";
 
 const STUDENTS_API =
-    "http://localhost:5000/api/students";
+    "/api/students";
 
-const SEATING_API = "http://localhost:5000/api/seating";
+const SEATING_API = "/api/seating";
 
 /* ==========================================
    DATA

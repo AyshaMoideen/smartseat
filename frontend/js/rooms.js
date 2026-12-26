@@ -11,7 +11,7 @@
 let rooms = [];
 let editingRoomId = null;
 
-const API_URL = "http://localhost:5000/api/rooms";
+const API_URL = "/api/rooms";
 const token = localStorage.getItem("token");
 
 /* ==========================

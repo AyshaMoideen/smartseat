@@ -4,9 +4,9 @@
    MongoDB Version
 ========================================== */
 
-const STUDENTS_API = "http://localhost:5000/api/students";
-const ROOMS_API = "http://localhost:5000/api/rooms";
-const EXAMS_API = "http://localhost:5000/api/exams";
+const STUDENTS_API = "/api/students";
+const ROOMS_API = "/api/rooms";
+const EXAMS_API = "/api/exams";
 
 const token = localStorage.getItem("token");
 

@@ -6,8 +6,8 @@
 let students = [];
 let editIndex = -1;
 
-const API_URL = "http://localhost:5000/api/students";
-const BATCH_API_URL = "http://localhost:5000/api/batches";
+const API_URL = "/api/students";
+const BATCH_API_URL = "/api/batches";
 
 const token = localStorage.getItem("token");
 
